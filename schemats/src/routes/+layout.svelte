@@ -1,21 +1,26 @@
 <script lang="ts">
 
 	import '../app.css';
-	import Header from '$lib/layouts/Header.svelte';
-	import Footer from '$lib/layouts/Footer.svelte';
-	import ToastProvider from '$lib/components/ToastProvider.svelte';
+	import AppShell from '#lib/layouts/AppShell.svelte';
+	import ToastProvider from '#lib/components/ToastProvider.svelte';
 
 	import { browser } from '$app/env';
 	import { SvelteQueryDevtools } from '@tanstack/svelte-query-devtools';
+	import { defaultShouldDehydrateQuery } from '@tanstack/svelte-query';
 	import { PersistQueryClientProvider } from '@tanstack/svelte-query-persist-client';
 	import { createAsyncStoragePersister } from '@tanstack/query-async-storage-persister';
 
-	import { initSessionContext } from '$lib/helpers/SessionContext.svelte';
-	import { createAuthLogout, createAuthSuEnd, createUserInboxUnread } from '$indexcards';
-	import { goto, invalidateAll } from '$app/navigation';
-	import { resolve } from '$app/paths';
-	import { page } from '$app/state';
-	import { handleOrval } from '$lib/helpers/query';
+	import { initSessionContext } from '#lib/helpers/SessionContext.svelte.ts';
+	import {
+		createAuthLogout,
+		createAuthSuEnd,
+		createUserInboxUnread,
+		getUserNotifyPushQueryKey,
+		getUserSessionsQueryKey,
+	} from '#indexcards';
+	import { refreshAll } from '$app/navigation';
+	import { handleOrval } from '#lib/helpers/query.ts';
+	import { isPushSupported, syncPush } from '#lib/helpers/webpush.ts';
 
 	import type { LayoutProps } from './$types';
 
@@ -24,29 +29,32 @@
 	initSessionContext(() => data.sessionData ?? null);
 
 	const persister = createAsyncStoragePersister({
-		storage: browser ? window.localStorage : null,
+		storage: browser ? window.localStorage : undefined,
 	});
+
+	// Drop the cache and its persisted copy so the next user on this computer can't read it
+	const clearCache = async () => {
+		data.queryClient.clear();
+		await persister.removeClient();
+	};
 
 	const logoutMutation = createAuthLogout(undefined,() => data.queryClient);
 	const logout = async () => {
-		await logoutMutation.mutateAsync();
-		data.queryClient.invalidateQueries();
-		goto(resolve(`${page.url.pathname}${page.url.search}`, {}), {
-			replaceState: true,
-			invalidateAll: true,
-		});
-		await invalidateAll(); // Force reload +layout.server.ts
+		try {
+			await logoutMutation.mutateAsync();
+		} finally {
+			// reload even when the request fails, e.g. the session already expired,
+			// so requireLogin in the server loads redirects off protected pages
+			await clearCache();
+			await refreshAll();
+		}
 	};
 
 	const suEndMutation = createAuthSuEnd(undefined, () => data.queryClient);
 	const suEnd = async () => {
 		await suEndMutation.mutateAsync();
-		data.queryClient.invalidateQueries();
-		goto(resolve(`${page.url.pathname}${page.url.search}`, {}), {
-			replaceState: true,
-			invalidateAll: true,
-		});
-		await invalidateAll(); // Force reload +layout.server.ts
+		await clearCache();
+		await refreshAll(); // Force reload +layout.server.ts
 	};
 
 	const notificationCountQuery = createUserInboxUnread(() => ({
@@ -62,6 +70,23 @@
 		})?.count ?? 0,
 	);
 
+	// The page-load sync from the web push client contract ($lib/helpers/webpush), once per
+	// login rather than per navigation. It never prompts. su'd sessions can't save a subscription
+	let pushSyncedFor: number | null = null;
+	$effect(() => {
+		const session = data.sessionData;
+		if (!session || session.Su || !isPushSupported() || pushSyncedFor === session.id) {
+			return;
+		}
+		pushSyncedFor = session.id;
+		syncPush()
+			.then(() => Promise.all([
+				data.queryClient.invalidateQueries({ queryKey: getUserNotifyPushQueryKey() }),
+				data.queryClient.invalidateQueries({ queryKey: getUserSessionsQueryKey() }),
+			]))
+			.catch((err) => console.error('Push sync failed', err));
+	});
+
 </script>
 
 <svelte:head>
@@ -70,31 +95,19 @@
 
 <PersistQueryClientProvider
 	client         = {data.queryClient}
-	persistOptions = {{ persister }}
+	persistOptions = {{
+		persister,
+		dehydrateOptions: {
+			// Only public, slow-changing reads opt in with meta.persist. A persisted copy of
+			// anything another page can change restores stale on reload, inside staleTime
+			shouldDehydrateQuery: (query) => defaultShouldDehydrateQuery(query) && query.meta?.persist === true,
+		},
+	}}
 >
 
-	<!-- Header called from top level layout.svelte -->
-	<Header logoutFn={logout} notificationCount={notificationCount} suEndFn={suEnd} />
-
-	<!-- Top level layout.svelte -->
-	<main class= 'bg-linear-to-b from-primary-800 to-primary-500 px-2 sm:px-6 min-h-full'>
-		<div class='
-			min-h-[80vh]
-			border-warning-500
-			border-x-2
-			border-t-2
-			rounded-t-md
-			bg-back-200
-		'>
-			<!-- making this flex on the front page leads to the Gradually
-			Growing bug that's driving me insane -- CLP -->
-
-			<div class='flex min-h-[80vh] w-full flex-col'>
-				{@render children()}
-			</div>
-		</div>
-	</main>
+	<AppShell logoutFn={logout} notificationCount={notificationCount} suEndFn={suEnd}>
+		{@render children()}
+	</AppShell>
 	<SvelteQueryDevtools />
 	<ToastProvider />
-	<Footer />
 </PersistQueryClientProvider>

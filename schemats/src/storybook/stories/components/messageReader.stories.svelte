@@ -1,16 +1,16 @@
 <script lang="ts" module>
 	import { defineMeta } from '@storybook/addon-svelte-csf';
 	import { fn } from 'storybook/test';
-	import type { InboxMessage } from '$indexcards/schemas';
-	import MessageReader from '$lib/components/messageReader.svelte';
+	import type { InboxMessage } from '#indexcards/schemas';
+	import MessageReader from '../../../routes/user/inbox/messageReader.svelte';
 
 	const sampleMessage: InboxMessage = {
 		id: 500,
 		subject: 'Welcome to your inbox',
 		body: '<p>Plain text body fallback.</p>',
 		url: null,
-		visibleAt: '2026-04-21T12:30:00.000Z',
-		readAt: null,
+		visible_at: '2026-04-21T12:30:00.000Z',
+		read_at: null,
 		Tourn: {
 			id: 12,
 			name: 'Metro Championship',

@@ -1,29 +1,29 @@
 import { Router } from 'express';
 import * as controller from '../../../../controllers/user/inbox.js';
-import { requireLogin } from '../../../../middleware/authorization/authorization.js';
-import { InboxMessage } from '../../../openapi/schemas/index.js';
+import { requirePerson } from '../../../../middleware/auth/authorization.js';
+import { InboxMessageSchema, InboxPageQuerySchema, InboxPageSchema, InboxUnreadCountSchema } from '@tabroom/types';
 import z from 'zod';
-import * as utils from '../../../openapi/schemas/utils.js';
 import { ValidateRequest } from '../../../../middleware/validation.js';
-import { requireAuth } from '../../../openapi/security.js';
 
 const router = Router();
 
-router.use(requireLogin);
+router.use(requirePerson);
 
-router.route('/').get(controller.inboxList).openapi = {
+router.route('/').get(ValidateRequest, controller.inboxList).openapi = {
 	path        : '/user/inbox',
 	operationId : 'UserInbox',
 	summary     : 'Get messages',
-	description : 'Get the list of messages for the logged-in user',
-	tags: ['Orval','Inbox'],
-	security    : requireAuth,
+	description : 'Get one page of messages for the logged-in user, newest first, without bodies',
+	tags: ['Orval','user:inbox'],
+	requestParams: {
+		query: InboxPageQuerySchema,
+	},
 	responses: {
 		200: {
-			description: 'Inbox list',
+			description: 'Inbox page',
 			content: {
 				'application/json': {
-					schema:  z.array(InboxMessage),
+					schema: InboxPageSchema,
 				},
 			},
 		},
@@ -35,19 +35,13 @@ router.route('/unread').get(controller.getUnreadCount).openapi = {
 	summary: 'Unread count',
 	description: 'Get the count of unread messages for the logged-in user',
 	operationId: 'UserInboxUnread',
-	tags: ['Inbox','Orval'],
-	security: requireAuth,
+	tags: ['user:inbox','Orval'],
 	responses: {
 		200: {
 			description: 'Unread count',
 			content: {
 				'application/json': {
-					schema: {
-						type: 'object',
-						properties: {
-							count: { type: 'integer' },
-						},
-					},
+					schema: InboxUnreadCountSchema,
 				},
 			},
 		},
@@ -59,8 +53,7 @@ router.route('/markAllRead').post(controller.readAllMessages).openapi = {
 	operationId: 'UserInboxMarkAllRead',
 	summary: 'Mark all messages as read',
 	description: 'Mark all visible messages for the logged-in user as read',
-	tags: ['Orval', 'Inbox'],
-	security    : requireAuth,
+	tags: ['Orval', 'user:inbox'],
 	responses: { 204: { description: 'All messages marked as read' } },
 };
 
@@ -68,11 +61,10 @@ router.route('/:messageId')
 	.get(ValidateRequest, controller.getMessage)
 	.delete(ValidateRequest, controller.deleteMessage).openapi = {
 		path: '/user/inbox/{messageId}',
-		tags: ['Orval', 'Inbox'],
-		security    : requireAuth,
+		tags: ['Orval', 'user:inbox'],
 		requestParams: {
 			path: z.object({
-				messageId: utils.id.meta({ description: 'The ID of the message' }),
+				messageId: z.coerce.number().int().meta({ description: 'The ID of the message' }),
 			}),
 		},
 		get: {
@@ -84,7 +76,7 @@ router.route('/:messageId')
 					description: 'Inbox message',
 					content: {
 						'application/json': {
-							schema: InboxMessage,
+							schema: InboxMessageSchema,
 						},
 					},
 				},
@@ -103,11 +95,10 @@ router.route('/:messageId/markRead').post(ValidateRequest, controller.readMessag
 	operationId: 'UserInboxMarkRead',
 	summary: 'Mark message as read',
 	description: 'Mark a specific message as read',
-	tags: ['Orval', 'Inbox'],
-	security    : requireAuth,
+	tags: ['Orval', 'user:inbox'],
 	requestParams: {
 		path: z.object({
-			messageId: utils.id.meta({ description: 'The ID of the message to mark as read' }),
+			messageId: z.coerce.number().int().meta({ description: 'The ID of the message to mark as read' }),
 		}),
 	},
 	responses: { 204: { description: 'Message marked as read' } },
@@ -118,11 +109,10 @@ router.route('/:messageId/markUnread').post(ValidateRequest, controller.unreadMe
 	operationId: 'UserInboxMarkUnread',
 	summary: 'Mark message as unread',
 	description: 'Mark a specific message as unread',
-	tags: ['Orval', 'Inbox'],
-	security    : requireAuth,
+	tags: ['Orval', 'user:inbox'],
 	requestParams: {
 		path: z.object({
-			messageId: utils.id.meta({ description: 'The ID of the message to mark as unread' }),
+			messageId: z.coerce.number().int().meta({ description: 'The ID of the message to mark as unread' }),
 		}),
 	},
 	responses: { 204: { description: 'Message marked as unread' } },

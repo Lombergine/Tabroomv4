@@ -1,14 +1,14 @@
 import z from 'zod';
 import controller from '../../../../controllers/rest/paradigmsController.js';
-import { requireLogin } from '../../../../middleware/authorization/authorization.js';
+import { requirePerson } from '../../../../middleware/auth/authorization.js';
 import { ValidateRequest } from '../../../../middleware/validation.js';
-import { JudgeRecord, ParadigmDetails } from '../../../openapi/schemas/index.js';
+import { JudgeRecordSchema, ParadigmDetailsSchema, ParadigmSearchResultSchema } from '@tabroom/types';
 import { Router } from 'express';
 
 const router = Router();
 
 //searching paradigms requires a user to be logged in
-router.use(requireLogin);
+router.use(requirePerson);
 
 router.route('/').get(ValidateRequest, controller.getParadigms).openapi = {
 	path: '/rest/paradigms',
@@ -33,19 +33,7 @@ router.route('/').get(ValidateRequest, controller.getParadigms).openapi = {
 			description: 'List of paradigms matching the search query',
 			content: {
 				'application/json': {
-					schema: z.array(
-						z.object({
-							id: z.coerce.number().int().positive(),
-							name: z.string().meta({ description: 'Full name' }),
-							tournJudged: z.coerce.number().int().positive().meta({ description: 'Number of tournaments judged' }),
-							schools: z.array(
-								z.object({
-									id: z.coerce.number().int().positive(),
-									name: z.string(),
-								})
-							),
-						})
-					),
+					schema: z.array(ParadigmSearchResultSchema),
 				},
 			},
 		},
@@ -68,7 +56,7 @@ router.route('/:personId').get(ValidateRequest, controller.getParadigmByPersonId
 			description: 'Paradigm details for the specified person ID',
 			content: {
 				'application/json': {
-					schema: ParadigmDetails,
+					schema: ParadigmDetailsSchema,
 				},
 			},
 		},
@@ -93,7 +81,7 @@ router.route('/:personId/record').get(ValidateRequest, controller.getJudgingReco
 			description: 'Judging record for the specified person ID',
 			content: {
 				'application/json': {
-					schema: z.array(JudgeRecord),
+					schema: z.array(JudgeRecordSchema),
 				},
 			},
 		},

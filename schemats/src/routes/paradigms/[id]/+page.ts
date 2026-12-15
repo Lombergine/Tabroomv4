@@ -1,6 +1,6 @@
 import type { PageLoad } from './$types';
 import { error } from '@sveltejs/kit';
-import { prefetchRestParadigmQuery } from '$indexcards';
+import { prefetchRestParadigmQuery } from '#indexcards';
 
 export const load: PageLoad = async ({ params, parent, fetch }) => {
 	const personId = Number(params.id);
@@ -14,6 +14,6 @@ export const load: PageLoad = async ({ params, parent, fetch }) => {
 	await prefetchRestParadigmQuery(
 		queryClient,
 		personId,
-		{ fetcher: fetch }
+		{ fetcher: fetch, query: { meta: { persist: true } } }
 	);
 };

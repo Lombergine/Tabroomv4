@@ -1,20 +1,23 @@
 import express from 'express';
 import helmet from 'helmet';
 import cors from 'cors';
-import { v4 as uuid } from 'uuid';
-import bodyParser from 'body-parser';
 import cookieParser from 'cookie-parser';
+import { randomUUID } from 'node:crypto';
 
-import config from './api/config.js';
+import config from './api/config.ts';
 import errorHandler from './api/helpers/errors/errorHandler.js';
-import { Authenticate } from './api/middleware/authentication.js';
-import csrfMiddleware from './api/middleware/csrfMiddleware.js';
-import v1Router from './api/routes/routers/v1/indexRouter.js';
-import { rateLimiterMiddleware } from './api/middleware/rateLimiter.js';
-import db from './api/data/db.js';
-import { localAuth } from './api/helpers/auth.js';
+import { Authenticate } from './api/middleware/auth/authentication.ts';
+import csrfMiddleware from './api/middleware/csrfMiddleware.ts';
+import v1Router, { openApiSpec } from './api/routes/routers/v1/indexRouter.ts';
+import { writeOpenApiSpec } from './api/routes/openapi/createOpenApiSpec.ts';
+import { rateLimiterMiddleware } from './api/middleware/rateLimiter.ts';
+import { db } from './api/data/database.ts';
+import { sql } from 'kysely';
 import logger, { setupRequest } from './api/helpers/logger.js';
-import { Forbidden, Unauthorized } from './api/helpers/problem.js';
+import { startQueues, startWorkers, stopQueues } from './api/services/queue/index.ts';
+import { initWebPush } from './api/services/notifications/channels/webpush.ts';
+import { closeMail } from './api/services/notifications/channels/email.ts';
+import { onShutdown } from './api/helpers/shutdown.ts';
 
 const app = express();
 
@@ -24,10 +27,20 @@ logger.info('Initializing API...');
 logger.info(`Loading environment ${process.env?.NODE_ENV}`);
 
 try {
-	await db.sequelize.authenticate();
+	await sql`SELECT 1`.execute(db);
 	logger.info(`Successfully connected to database ${config.db.database} at ${config.db.host}:${config.db.port}`);
 } catch (error) {
 	logger.error(`Failed to connect to database ${config.db.database} at ${config.db.host}:${config.db.port}`, error );
+}
+
+initWebPush();
+
+if (process.env.NODE_ENV !== 'test') {
+	await startQueues();
+	startWorkers();
+	// Hooks run last registered first, so the relays close after the workers finish their jobs
+	onShutdown('mail', async () => closeMail());
+	onShutdown('queues', stopQueues);
 }
 
 // Enable Helmet security
@@ -38,7 +51,7 @@ app.use(helmet({
 // Enable CORS Access, hopefully in a way that means I don't
 // have to fight with it ever again.
 const corsOptions = {
-	methods              : ['GET', 'POST', 'DELETE', 'PUT'],
+	methods              : ['GET', 'POST', 'DELETE', 'PUT', 'PATCH'],
 	optionsSuccessStatus : 204,
 	credentials          : true,
 	origin               : config.cors.origins,
@@ -47,14 +60,11 @@ app.use(cors(corsOptions));
 
 // Add a unique UUID to every request, and add the configuration for easy
 // transport
-//
-// Database handle volleyball; don't have to call it in every last route. For I
-// am lazy, and apologize not.
 
 app.use((req, res, next) => {
-	req.uuid   = uuid();
+	req.db = db;
+	req.uuid   = randomUUID();
 	req.config = config;
-	req.db     = db;
 	return next();
 });
 
@@ -62,16 +72,9 @@ app.use(setupRequest);
 
 app.get('/v1/ip', (request, response) => response.send(request.ip));
 
-// Parse body
-app.use(bodyParser.urlencoded({ extended: true }));
-app.use(bodyParser.json({ type: ['json', 'application/*json'], limit: '10mb' }));
-app.use(bodyParser.text({ type: '*/*', limit: '10mb' }));
-
-if (process.env.NODE_ENV === 'development') {
-	// Pretty print JSON in the dev environment
-	app.use(bodyParser.json());
-	app.set('json spaces', 4);
-}
+app.use(express.urlencoded({ extended: true }));
+app.use(express.json({ type: ['json', 'application/*json'], limit: '10mb' }));
+app.use(express.text({ type: '*/*', limit: '10mb' }));
 
 // Parse cookies and add them to the session
 app.use(cookieParser());
@@ -94,25 +97,15 @@ app.get('/', (req, res) => {
 
 app.use('/v1',v1Router);
 
-app.use('/v1/local', async (req, res, next) => {
-
-	// APIs related to administrators of districts (the committee), or a
-	// region, or an NCFL diocese, or a circuit.
-
-	if (!req.actor || req.actor.type === 'anonymous') {
-		return Unauthorized(req, res, 'Admin: You are not logged in.');
+// Write the spec built at startup to disk so schemats' orval client can generate from it
+if (process.env.NODE_ENV === 'development') {
+	try {
+		const outputPath = await writeOpenApiSpec(openApiSpec);
+		logger.info(`Wrote OpenAPI spec to ${outputPath}`);
+	} catch (err) {
+		logger.warn('Failed to write OpenAPI spec', err);
 	}
-
-	const response = await localAuth(req, res);
-
-	if (typeof response === 'object') {
-		req[req.params.localType] = response.local;
-		req.session.perms = { ...req.session.perms, ...response.perms };
-		next();
-	} else {
-		return Forbidden(req, res, `Admin : You do not have the access required.`);
-	}
-});
+}
 
 // Final fallback error handling
 app.use(errorHandler);

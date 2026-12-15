@@ -1,0 +1,237 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+      - staging
+  pull_request:
+    branches:
+      - main
+      - staging
+
+jobs:
+  lint:
+    name: Lint
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Setup Node
+        uses: actions/setup-node@v7
+        with:
+          node-version-file: ./package.json
+
+      - name: Install dependencies
+        run: |
+            npm ci
+
+      - name: Build types
+        run: |
+            npm run build --workspace=types
+
+      - name: Lint
+        run: |
+            npm run lint
+
+  typecheck:
+    name: Typecheck
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Setup Node
+        uses: actions/setup-node@v7
+        with:
+          node-version-file: ./package.json
+
+      - name: Install dependencies
+        run: |
+            npm ci
+
+      - name: Build
+        run: |
+            npm run build --workspace=types
+            npm run build --workspace=indexcards
+
+      - name: Typecheck
+        run: |
+            npm run typecheck
+
+  indexcards-unit:
+    name: Indexcards Tests
+    needs: [lint, typecheck]
+    runs-on: ubuntu-latest
+    services:
+      mariadb:
+        image: registry.speechanddebate.org/docker.io/mariadb:12
+        env:
+          MARIADB_DATABASE: tabroom
+          MARIADB_USER: tabroom
+          MARIADB_PASSWORD: tabroom
+          MARIADB_ROOT_PASSWORD: root
+        options: >-
+          --health-cmd="healthcheck.sh --connect --innodb_initialized"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=60
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Copy indexcards config
+        run: |
+          cp .forgejo/config/config.ci.json indexcards/config/config.json
+
+      - name: Setup Node
+        uses: actions/setup-node@v7
+        with:
+          node-version-file: ./package.json
+
+      - name: Install dependencies
+        run: |
+            npm ci
+
+      - name: Build types
+        run: |
+            npm run build --workspace=types
+
+      - name: Seed database
+        run: |
+          mariadb --host=mariadb --port=3306 --user=root --password=root \
+            -e "SET GLOBAL innodb_flush_log_at_trx_commit = 0"
+          mariadb \
+            --host=mariadb \
+            --port=3306 \
+            --user=tabroom \
+            --password=tabroom \
+            tabroom < ./indexcards/tests/test.sql
+
+      - name: Test Indexcards
+        run: |
+            npm run test:ci --workspace=indexcards
+
+  schemats-unit:
+    name: Schemats Unit Tests
+    needs: [lint, typecheck]
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Setup Node
+        uses: actions/setup-node@v7
+        with:
+          node-version-file: ./package.json
+
+      - name: Install dependencies
+        run: |
+            npm ci
+
+      - name: Build types
+        run: |
+            npm run build --workspace=types
+
+      - name: Test Schemats (unit)
+        run: |
+            npm run test:ci:unit --workspace=schemats
+
+  a11y:
+    name: A11y Tests
+    needs: [lint, typecheck]
+    runs-on: ubuntu-latest
+    # browsers come preinstalled. Tag must match playwright in schemats/package.json and the mirror list in deathstar
+    container:
+      image: registry.speechanddebate.org/mcr.microsoft.com/playwright:v1.63.0-noble
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Setup Node
+        uses: actions/setup-node@v7
+        with:
+          node-version-file: ./package.json
+
+      - name: Install dependencies
+        run: |
+            npm ci
+
+      - name: Build types
+        run: |
+            npm run build --workspace=types
+
+      # viewports run one after the other in a single job to keep load off the 2 vCPU runners
+      - name: Test Schemats (a11y desktop)
+        env:
+          STORYBOOK_VIEWPORT: desktop
+        run: |
+            npm run test:a11y --workspace=schemats
+
+      # still runs when desktop fails so both results show
+      - name: Test Schemats (a11y mobile)
+        if: ${{ !cancelled() }}
+        env:
+          STORYBOOK_VIEWPORT: mobile
+        run: |
+            npm run test:a11y --workspace=schemats
+
+  e2e:
+    name: E2E Tests
+    needs: [lint, typecheck]
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: E2E Tests
+        run: |
+            npm run test --workspace=e2e
+
+  build:
+    name: Build
+    needs: [indexcards-unit, schemats-unit, a11y, e2e]
+    if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/staging'
+    uses: ./.forgejo/workflows/build.yml
+    with:
+      channel: ${{ github.ref == 'refs/heads/main' && 'production' || 'staging' }}
+    secrets: inherit
+
+  deploy:
+    name: Deploy
+    needs: [build]
+    if: github.ref == 'refs/heads/main'
+    uses: ./.forgejo/workflows/deploy.yml
+    with:
+      target: production
+    secrets: inherit
+
+  deploy-staging:
+    name: Deploy staging
+    needs: [build]
+    if: github.ref == 'refs/heads/staging'
+    uses: ./.forgejo/workflows/deploy.yml
+    with:
+      target: staging
+    secrets: inherit
+
+  notify:
+    name: Notify
+    needs: [build, deploy]
+    # report every push to main, including when checks fail and the build and deploy are skipped
+    if: always() && github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Send slack notification
+        uses: https://git.speechanddebate.org/speechanddebate/action-slack-notify@master
+        env:
+          SLACK_WEBHOOK: ${{ secrets.SLACK_WEBHOOK }}
+          SLACK_ICON: ${{ needs.deploy.result == 'success' && ':white_check_mark:' || ':x:' }}

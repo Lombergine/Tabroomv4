@@ -5,12 +5,41 @@ export default defineConfig({
 	jsPlugins: [
 		'eslint-plugin-storybook',
 	],
+	ignorePatterns: ['schemats/src/indexcards/**'],
 	overrides: [
 		{
 			// oxlint does not recognize element binds
 			files: ['**/*.svelte'],
 			rules: {
 				'eslint/no-unassigned-vars': 'off',
+			},
+		},
+		{
+			// Use the logger instead (api/helpers/logger.js)
+			files: ['indexcards/**'],
+			rules: {
+				'eslint/no-console': 'error',
+			},
+		},
+		{
+			// The logger imports config, so config has to log on its own
+			files: ['indexcards/api/config.ts'],
+			rules: {
+				'eslint/no-console': 'off',
+			},
+		},
+		{
+			// zod's default import emits .d.ts refs (z.z.*) that only resolve
+			// under nodenext, so consumers on bundler resolution infer `unknown`
+			files: ['types/**'],
+			rules: {
+				'eslint/no-restricted-imports': ['error', {
+					paths: [{
+						name: 'zod',
+						importNames: ['default'],
+						message: "Use `import { z } from 'zod'` so emitted types resolve in every consumer.",
+					}],
+				}],
 			},
 		},
 	],
@@ -24,6 +53,7 @@ export default defineConfig({
 			{
 				args: 'all',
 				argsIgnorePattern: '^(err|req|res|next|opts|_.*)$',
+				varsIgnorePattern: '^_.*$'
 			},
 		],
 	},

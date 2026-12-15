@@ -7,13 +7,13 @@ type ProblemDetails = {
 	[key: string]: unknown;
 };
 
+import { ProblemSchema } from '@tabroom/types';
+
 type ProblemResponse = {
 	description: string;
 	content: {
 		'application/problem+json': {
-			schema: {
-				$ref: '#/components/schemas/Problem';
-			};
+			schema: typeof ProblemSchema,
 			examples: Record<string, {
 				summary: string;
 				value: ProblemDetails;
@@ -27,9 +27,7 @@ export const ErrorResponse = {
 	description: 'Unexpected Error',
 	content: {
 		'application/problem+json': {
-			schema: {
-				$ref: '#/components/schemas/Problem',
-			},
+			schema: ProblemSchema,
 			examples:{
 				error: {
 					summary: '500 Internal Server Error',
@@ -49,7 +47,7 @@ export const Unauthorized = {
 	description: 'Unauthorized - authentication failed or was not provided.',
 	content: {
 		'application/problem+json': {
-			schema: { $ref: '#/components/schemas/Problem' },
+			schema: ProblemSchema,
 			examples: {
 				unauthorized: {
 					summary: '401 Unauthorized',
@@ -69,7 +67,7 @@ export const NotFound = {
 	description: 'NotFound - the requested resource was not found or you do not have access.',
 	content: {
 		'application/problem+json': {
-			schema: { $ref: '#/components/schemas/Problem' },
+			schema: ProblemSchema,
 			examples:{
 				notfound: {
 					summary: '404 Not Found',
@@ -89,7 +87,7 @@ export const Forbidden = {
 	description: 'Forbidden - You do not have permission to perform this action.',
 	content: {
 		'application/problem+json': {
-			schema: { $ref: '#/components/schemas/Problem' },
+			schema: ProblemSchema,
 			examples:{
 				forbidden: {
 					summary: '403 Forbidden',
@@ -105,11 +103,31 @@ export const Forbidden = {
 		},
 	},
 } satisfies ProblemResponse;
+export const Conflict = {
+	description: 'Conflict - the request conflicts with the current state of the resource.',
+	content: {
+		'application/problem+json': {
+			schema: ProblemSchema,
+			examples:{
+				conflict: {
+					summary: '409 Conflict',
+					value: {
+						type: 'about:blank',
+						title: 'Conflict',
+						status: 409,
+						detail: 'This ballot has already been confirmed.',
+						instance: '/api/v1/example',
+					},
+				},
+			},
+		},
+	},
+} satisfies ProblemResponse;
 export const BadRequest = {
 	description: 'BadRequest - the request was invalid or cannot be otherwise served.',
 	content: {
 		'application/problem+json': {
-			schema: { $ref: '#/components/schemas/Problem' },
+			schema: ProblemSchema,
 			examples:{
 				badrequest: {
 					summary: '400 Bad Request',
@@ -118,6 +136,66 @@ export const BadRequest = {
 						title: 'Bad Request',
 						status: 400,
 						detail: 'The request was invalid or cannot be otherwise served.',
+						instance: '/api/v1/example',
+					},
+				},
+			},
+		},
+	},
+} satisfies ProblemResponse;
+export const Gone = {
+	description: 'Gone - what the request names existed but has expired.',
+	content: {
+		'application/problem+json': {
+			schema: ProblemSchema,
+			examples:{
+				gone: {
+					summary: '410 Gone',
+					value: {
+						type: 'about:blank',
+						title: 'This is no longer available.',
+						status: 410,
+						detail: 'Your code has expired. Send a new one.',
+						instance: '/api/v1/example',
+					},
+				},
+			},
+		},
+	},
+} satisfies ProblemResponse;
+export const TooManyRequests = {
+	description: 'TooManyRequests - the rate limit for this request was reached.',
+	content: {
+		'application/problem+json': {
+			schema: ProblemSchema,
+			examples:{
+				toomanyrequests: {
+					summary: '429 Too Many Requests',
+					value: {
+						type: 'about:blank',
+						title: 'Rate limit exceeded',
+						status: 429,
+						detail: 'You have sent too many test notifications. Wait a minute and try again.',
+						instance: '/api/v1/example',
+					},
+				},
+			},
+		},
+	},
+} satisfies ProblemResponse;
+export const ServiceUnavailable = {
+	description: 'ServiceUnavailable - the service needed for this request is not available.',
+	content: {
+		'application/problem+json': {
+			schema: ProblemSchema,
+			examples:{
+				serviceunavailable: {
+					summary: '503 Service Unavailable',
+					value: {
+						type: 'about:blank',
+						title: 'Service Unavailable',
+						status: 503,
+						detail: 'Push notifications are not configured on this server',
 						instance: '/api/v1/example',
 					},
 				},

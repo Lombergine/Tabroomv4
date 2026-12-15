@@ -1,6 +1,8 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import os from 'os';
 import winston from 'winston';
+import { context } from '@opentelemetry/api';
+import { getRPCMetadata } from '@opentelemetry/core';
 import config from '../config.js';
 
 const requestContext = new AsyncLocalStorage();
@@ -18,8 +20,8 @@ function attachRequestContext(info) {
 
 	return info;
 }
-/** helper function to get the caller of a sequelize call for logging */
-function getCallerFrame(options = {}) {
+/** helper function to get the caller of a database query for logging */
+export function getCallerFrame(options = {}) {
 	const {
 		skipContains = [],
 		preferContains = '/api/',
@@ -42,28 +44,29 @@ function getCallerFrame(options = {}) {
 	return preferred ?? frames[0] ?? 'unknown';
 }
 
-export function logDB(_sql, timingMs) {
-	//if debug logging is on, log all queries otherwise just log the slow ones
-	if(timingMs >= config.logging.slowQueryLimit){
-		logger.warn('Slow SQL query', {
-			durationMs: timingMs,
-			caller: getCallerFrame({ skipContains: ['/node_modules/sequelize/', '/api/data/db.js'] }),
-		});
-	} else {
-		logger.debug('SQL query', {
-			durationMs: timingMs,
-			caller: getCallerFrame({ skipContains: ['/node_modules/sequelize/', '/api/data/db.js'] }),
-		});
-	}
-};
-
 const requestContextFormat = winston.format((info) => attachRequestContext(info));
+
+/**
+ * Turns an Error passed as `error` in the metadata into OTel's exception.* attributes. The json format
+ * writes an Error as {}, and an Error passed as the whole meta argument is merged into the message
+ */
+const exceptionFormat = winston.format((info) => {
+	const { error } = info;
+	if (error instanceof Error) {
+		delete info.error;
+		info['exception.type'] = error.name;
+		info['exception.message'] = error.message;
+		info['exception.stacktrace'] = error.stack;
+	}
+	return info;
+});
 
 function Labels(props = {}) {
 	return {
 		app: 'indexcards',
 		host: os.hostname(),
 		container: config.dockerhost,
+		commit: process.env.GIT_COMMIT || undefined,
 		...props,
 	};
 }
@@ -119,6 +122,7 @@ const logger = winston.createLogger({
 	level: config.logging.level,
 	format: winston.format.combine(
 		requestContextFormat(),
+		exceptionFormat(),
 		winston.format.json(),
 	),
 	exitOnError: false,
@@ -146,7 +150,8 @@ logger.progressEnd = (msg) => {
 	}
 };
 
-const requestLogger = winston.createLogger({
+/** Writes the "Request handled" line for every request. Exported for tests */
+export const requestLogger = winston.createLogger({
 	level: config.logging.level,
 	format: winston.format.combine(
 		requestContextFormat(),
@@ -170,14 +175,32 @@ function normalizePath(urlPath) {
 
 export const setupRequest = (req, res, next) => {
 	req.received = Date.now();
+	// Set by the OpenTelemetry http instrumentation. Its request duration metric takes http.route from here
+	const rpcMetadata = getRPCMetadata(context.active());
 
 	res.on('finish', () => {
 		const duration = Date.now() - req.received;
+		// The documented template of the matched route (/tab/{tournId}/rounds), relative to /v1. Unlike req.baseUrl,
+		// which holds the real ids under routers mounted on params, it can't vary per request. undefined when no route matched
+		const route = req.route?.openapi?.path;
+
+		// the http instrumentation reads this on 'close', which comes after 'finish'
+		if (rpcMetadata && route) {
+			rpcMetadata.route = route;
+		}
+
+		// health probes hit /status every few seconds; only a failing one is worth a line
+		if (route === '/status' && res.statusCode < 400) return;
 
 		requestLogger.info('Request handled', {
 			method: req.method,
 			url: req.originalUrl ?? '',
 			path: normalizePath(req.originalUrl ?? ''),
+			route: route ?? null,
+			ip: req.ip,
+			session: req.auth?.sessionId ?? null,
+			person: req.person?.id ?? null,
+			su: req.auth?.su?.id ?? null,
 			statusCode: `${res.statusCode ?? ''}`,
 			responseTimeMs: `${duration}`,
 		});

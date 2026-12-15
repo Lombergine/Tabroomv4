@@ -1,7 +1,7 @@
 
 import { createQuery } from '@tanstack/svelte-query';
 import type { CreateQueryResult } from '@tanstack/svelte-query';
-import type { Problem } from '$indexcards/schemas/problem';
+import type { Problem } from '#indexcards/schemas/problem';
 import {
 	INDEXCARDS_HOST,
 	INDEXCARDS_BASE_PATH,
@@ -62,7 +62,7 @@ const parseProblem = async (response: Response): Promise<Problem> => {
 };
 
 //TODO: this any should eventually be unknown but we don't have all the types defined yet RCT
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
+// oxlint-disable-next-line typescript/no-explicit-any
 export const indexFetch = <T = any>
 	(url:string, options:queryOptions = {}): CreateQueryResult<T, Problem> => {
 
@@ -82,6 +82,7 @@ export const indexFetch = <T = any>
 			return response.json() as Promise<T>;
 		},
 		queryKey        : [queryUrl],
+		meta            : { persist: true },
 		refetchInterval : options.refetchInterval || 150000,
 		staleTime       : options.staleTime || 15000,
 	}));

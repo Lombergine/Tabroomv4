@@ -8,14 +8,10 @@
     "database": "tabroom",
     "user": "root",
     "pass": "root",
-    "sequelizeOptions": {
-      "dialect": "mariadb",
-      "define": {
-        "freezeTableName": true,
-        "modelName": "singularName",
-        "underscored": true,
-        "timestamps": false
-      }
+    "pool": {
+      "connectionLimit": 5,
+      "acquireTimeout": 10000,
+      "idleTimeout": 1800
     }
   },
   "shared_secret": "",
@@ -28,7 +24,6 @@
     "name": "TabroomToken",
     "domain": ".tabroom.com"
   },
-  "session_header": "tabroom-session",
   "csrf": {
     "trusted_origins": [
       "/tabroom.com$/"
@@ -53,12 +48,17 @@
     "slowQueryLimit": 5000,
     "usePrettyConsole": false
   },
+  "telemetry": {
+    "enabled": true,
+    "serviceName": "indexcards",
+    "environment": "production",
+    "tracesEndpoint": "http://tempo:4318/v1/traces",
+    "metricsEndpoint": "http://prometheus:9090/api/v1/otlp/v1/metrics",
+    "metricsInterval": 60000
+  },
   "nsda": {
     "path": "/v2",
     "product_codes": {}
-  },
-  "share": {
-    "smtp": {}
   },
   "naudl": {
     "url": "https://urbandebate.my.salesforce.com",
@@ -71,21 +71,30 @@
     "region": "us-east-1",
     "Bucket": "tabroom-files"
   },
+  "campus": {
+    "key": "",
+    "uri": "https://campus.speechanddebate.org",
+    "defaultServer": "us-east-2"
+  },
+  "classic": {
+    "url": "https://www.tabroom.com",
+    "timeout": 30000
+  },
   "mail": {
-    "test": true,
+    "mode": "log",
+    "redirectTo": ["you@example.com"],
+    "allowLiveOutsideProduction": false,
     "from": "live@www.tabroom.com",
-    "server": "localhost",
-    "port": 25,
-    "pool": 128
+    "smtp": {
+      "host": "localhost",
+      "port": 25,
+      "secure": false,
+      "rejectUnauthorized": true,
+      "pool": 128
+    }
   },
-  "onesignal": {
-    "api_url": "https://onesignal.com/api/v1"
-  },
+  "webpush": {},
   "features": {
     "HIDE_DEV_ENDPOINTS": true
-  },
-  "ip": {
-    "locationDB": "/var/lib/GeoIP/GeoLite2-City.mmdb",
-    "ispDB": "/var/lib/GeoIP/GeoIP2-ISP.mmdb"
   }
 }

@@ -4,18 +4,17 @@ import type { MockedFunction } from 'vitest';
 vi.mock('$app/env/public', () => ({
 	INDEXCARDS_HOST: 'https://api.example.com',
 	INDEXCARDS_BASE_PATH: '/v1',
-	CSRF_COOKIE_NAME: 'CSRF_Token',
-	CSRF_HEADER_NAME: 'x-csrf-token',
 }));
 vi.mock('$app/env/private', () => ({
 	AUTH_COOKIE: 'Tabroom_Cookie',
+	SITE_ENV: 'staging',
 }));
 
 const { mockUserSession } = vi.hoisted(() => ({
 	mockUserSession: vi.fn(),
 }));
 
-vi.mock('$indexcards', () => ({
+vi.mock('#indexcards', () => ({
 	userSession: mockUserSession,
 }));
 
@@ -28,7 +27,13 @@ const { logger } = vi.hoisted(() => ({
 	},
 }));
 
-vi.mock('$lib/helpers/logging/logging.server', () => ({ default: logger }));
+vi.mock('#lib/helpers/logging/logging.server.ts', () => ({ default: logger }));
+
+const { mockRecordRequestDuration } = vi.hoisted(() => ({
+	mockRecordRequestDuration: vi.fn(),
+}));
+
+vi.mock('#lib/helpers/telemetry/metrics.server.ts', () => ({ recordRequestDuration: mockRecordRequestDuration }));
 
 import { handle, handleError, handleFetch } from './hooks.server';
 
@@ -78,8 +83,17 @@ describe('Handle Hook', () => {
 
 		expect(event.locals.requestId).toBeDefined();
 		expect(event.locals.Session).toBeNull();
-		expect(resolve).toHaveBeenCalledWith(event);
+		expect(resolve).toHaveBeenCalledWith(event, expect.any(Object));
 		expect(response).toEqual(new Response('ok'));
+	});
+	it('fills the html data-env placeholder with SITE_ENV', async () => {
+		const resolve = vi.fn().mockResolvedValue(new Response('ok'));
+
+		await handle({ event: createRequestEvent(), resolve });
+
+		const { transformPageChunk } = resolve.mock.calls[0][1];
+		expect(transformPageChunk({ html: '<html data-env="%tabroom.env%">', done: true }))
+			.toBe('<html data-env="staging">');
 	});
 	it('bootstraps user session and attaches to locals', async () => {
 		const sessionData = { Person: { id: 1, name: 'Alice' } };
@@ -96,7 +110,7 @@ describe('Handle Hook', () => {
 		const response = await handle({ event, resolve });
 
 		expect(event.locals.Session).toEqual(sessionData);
-		expect(resolve).toHaveBeenCalledWith(event);
+		expect(resolve).toHaveBeenCalledWith(event, expect.any(Object));
 		expect(response).toEqual(new Response('ok'));
 	});
 	it('continues without session if api returns 401', async () => {
@@ -113,7 +127,7 @@ describe('Handle Hook', () => {
 		const response = await handle({ event, resolve });
 
 		expect(event.locals.Session).toBeNull();
-		expect(resolve).toHaveBeenCalledWith(event);
+		expect(resolve).toHaveBeenCalledWith(event, expect.any(Object));
 		expect(response).toEqual(new Response('ok'));
 	});
 	it('logs and continues if session bootstrap returns non-401 error', async () => {
@@ -167,19 +181,45 @@ describe('Handle Hook', () => {
 	});
 });
 
+describe('Handle Hook request duration', () => {
+	it('records the duration with the route id, method and status', async () => {
+		const event = createRequestEvent({
+			cookies: { get: vi.fn().mockReturnValue(undefined) },
+			request: new Request('https://schemats.test/invite/123', { method: 'GET' }),
+			route: { id: '/invite/[tourn]' },
+		});
+		const resolve = vi.fn().mockResolvedValue(new Response('missing', { status: 404 }));
+
+		await handle({ event, resolve });
+
+		expect(mockRecordRequestDuration).toHaveBeenCalledWith(expect.any(Number), {
+			route: '/invite/[tourn]',
+			method: 'GET',
+			status: 404,
+		});
+	});
+
+	it('records a 500 when resolve throws', async () => {
+		const event = createRequestEvent({
+			cookies: { get: vi.fn().mockReturnValue(undefined) },
+		});
+		const resolve = vi.fn().mockRejectedValue(new Error('render failed'));
+
+		await expect(handle({ event, resolve })).rejects.toThrow('render failed');
+
+		expect(mockRecordRequestDuration).toHaveBeenCalledWith(expect.any(Number), expect.objectContaining({ status: 500 }));
+	});
+});
+
 describe('HandleFetch Hook', () => {
 	let mockFetch: MockedFunction<typeof fetch>;
 
 	beforeEach(() => {
-		vi.clearAllMocks();
 		mockFetch = vi.fn().mockResolvedValue(new Response('ok')) as MockedFunction<typeof fetch>;
 	});
 
-	it('forwards cookies and attaches CSRF token for indexcards API requests', async () => {
+	it('forwards cookies for indexcards API requests', async () => {
 		const event = createRequestEvent({
-			cookies: {
-				get: vi.fn((name: string) => (name === 'CSRF_Token' ? 'csrf-token-123' : undefined)),
-			},
 			request: new Request('https://example.com/some-page', {
 				headers: { cookie: 'session=abc123; other=value' },
 			}),
@@ -189,22 +229,7 @@ describe('HandleFetch Hook', () => {
 		await handleFetch({ event, request, fetch: mockFetch });
 
 		expect(request.headers.get('cookie')).toBe('session=abc123; other=value');
-		expect(request.headers.get('x-csrf-token')).toBe('csrf-token-123');
 		expect(mockFetch).toHaveBeenCalledWith(request);
-	});
-
-	it('attaches CSRF token from cookie for mutating methods', async () => {
-		const event = createRequestEvent({
-			cookies: {
-				get: vi.fn((name: string) => (name === 'CSRF_Token' ? 'csrf-token-123' : undefined)),
-			},
-			request: new Request('https://example.com', { headers: {} }),
-		});
-		const request = new Request('https://api.example.com/v1/data', { method: 'PUT' });
-
-		await handleFetch({ event, request, fetch: mockFetch });
-
-		expect(request.headers.get('x-csrf-token')).toBe('csrf-token-123');
 	});
 
 	it('does not forward cookies for non-indexcards requests', async () => {
@@ -218,7 +243,6 @@ describe('HandleFetch Hook', () => {
 		await handleFetch({ event, request, fetch: mockFetch });
 
 		expect(request.headers.get('cookie')).toBeNull();
-		expect(request.headers.get('x-csrf-token')).toBeNull();
 		expect(mockFetch).toHaveBeenCalledWith(request);
 	});
 
@@ -231,35 +255,6 @@ describe('HandleFetch Hook', () => {
 		await handleFetch({ event, request, fetch: mockFetch });
 
 		expect(request.headers.get('cookie')).toBe('');
-		expect(request.headers.get('x-csrf-token')).toBeNull();
-	});
-
-	it('handles missing CSRF cookie gracefully', async () => {
-		const event = createRequestEvent({
-			cookies: {
-				get: vi.fn().mockReturnValue(undefined),
-			},
-			request: new Request('https://example.com/page', { headers: {} }),
-		});
-		const request = new Request('https://api.example.com/v1/user', { method: 'POST' });
-
-		await handleFetch({ event, request, fetch: mockFetch });
-
-		expect(request.headers.get('x-csrf-token')).toBeNull();
-	});
-
-	it('does not attach CSRF token for non-mutating methods', async () => {
-		const event = createRequestEvent({
-			cookies: {
-				get: vi.fn((name: string) => (name === 'CSRF_Token' ? 'csrf-token-123' : undefined)),
-			},
-			request: new Request('https://example.com', { headers: {} }),
-		});
-		const request = new Request('https://api.example.com/v1/data', { method: 'GET' });
-
-		await handleFetch({ event, request, fetch: mockFetch });
-
-		expect(request.headers.get('x-csrf-token')).toBeNull();
 	});
 
 	it('passes through fetch response unchanged', async () => {
@@ -278,29 +273,26 @@ describe('HandleFetch Hook', () => {
 });
 
 describe('HandleError Hook', () => {
-	beforeEach(() => {
-		vi.clearAllMocks();
+	const event = createRequestEvent({
+		locals: { requestId: 'error-123', Session: null },
+		request: new Request('https://schemats.test/profile', { method: 'POST' }),
+		url: new URL('https://schemats.test/profile?edit=true'),
 	});
 
-	it('logs unhandled errors with request metadata and returns error message and id', () => {
-		const error = new Error('Something went wrong');
-		const event = createRequestEvent({
-			locals: { requestId: 'error-123', Session: null },
-			request: new Request('https://schemats.test/profile', { method: 'POST' }),
-			url: new URL('https://schemats.test/profile?edit=true'),
-		});
+	beforeEach(() => {
+		logger.error.mockClear();
+	});
 
-		const result = handleError({
-			error,
-			event,
-			status: 500,
-			message: 'Internal Server Error',
-		});
+	it('logs unexpected errors with request metadata and returns the error id', () => {
+		const error = new Error('Something went wrong');
+
+		const result = handleError({ kind: 'unknown', error, event });
 
 		expect(logger.error).toHaveBeenCalledWith(
 			'Unhandled request error',
 			expect.objectContaining({
 				errorId: 'error-123',
+				kind: 'unknown',
 				status: 500,
 				method: 'POST',
 				path: '/profile',
@@ -308,30 +300,42 @@ describe('HandleError Hook', () => {
 				error,
 			})
 		);
-		expect(result).toEqual({
-			message: 'Internal Server Error',
-			errorId: 'error-123',
-		});
+		expect(result).toEqual({ errorId: 'error-123' });
 	});
-	it('does not log 404 errors but still returns error message and id', () => {
-		const error = new Error('Not found');
-		const event = createRequestEvent({
-			locals: { requestId: 'error-404', Session: null },
-			request: new Request('https://schemats.test/missing', { method: 'GET' }),
-			url: new URL('https://schemats.test/missing'),
+
+	it('logs framework errors other than 404', () => {
+		const result = handleError({
+			kind: 'framework',
+			error: { status: 405, message: 'Method Not Allowed' },
+			event,
 		});
 
+		expect(logger.error).toHaveBeenCalledWith(
+			'Unhandled request error',
+			expect.objectContaining({ kind: 'framework', status: 405 })
+		);
+		expect(result).toEqual({ errorId: 'error-123' });
+	});
+
+	it('does not log framework 404s', () => {
 		const result = handleError({
-			error,
+			kind: 'framework',
+			error: { status: 404, message: 'Not Found' },
 			event,
-			status: 404,
-			message: 'Not Found',
 		});
 
 		expect(logger.error).not.toHaveBeenCalled();
-		expect(result).toEqual({
-			message: 'Not Found',
-			errorId: 'error-404',
+		expect(result).toEqual({ errorId: 'error-123' });
+	});
+
+	it('does not log errors thrown with error()', () => {
+		const result = handleError({
+			kind: 'app',
+			error: { status: 404, message: 'Not Found' },
+			event,
 		});
+
+		expect(logger.error).not.toHaveBeenCalled();
+		expect(result).toEqual({ errorId: 'error-123' });
 	});
 });

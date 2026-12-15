@@ -1,24 +1,28 @@
-import db from '../../../data/db.js';
+import { sql } from 'kysely';
+import { db } from '../../../data/database.js';
 import { parseDateTime } from '../../../helpers/dateTime.js';
 import { NotFound } from '../../../helpers/problem.js';
 import { publishLevel, snakeToCamel } from '../../../helpers/text.js';
-import { settingsMapper } from '../../../helpers/settings.js';
+import { selectSettings } from '../../../repos/utils/index.js';
 import { entryWins } from '../../../services/results/entryWins.js';
+import { sideLock, sideVisible } from '../../../services/ballots/ballotRules.js';
+import { dueAff } from '../../../services/rounds/dueAff.js';
+import panelRepo from '../../../repos/panelRepo.js';
 
 export async function getSchematic (req,res) {
 
-	let finders = '';
+	const finders = [];
 
-	if (req.params.eventId) finders += ' and event.id = :eventId ';
-	if (req.params.eventAbbr) finders += ' and event.abbr = :eventAbbr ';
-	if (req.params.roundId) finders += ' and round.id = :roundId ';
-	if (req.params.roundName) finders += ' and round.name = :roundName ';
+	if (req.params.eventId) finders.push(sql` and event.id = ${req.params.eventId} `);
+	if (req.params.eventAbbr) finders.push(sql` and event.abbr = ${req.params.eventAbbr} `);
+	if (req.params.roundId) finders.push(sql` and round.id = ${req.params.roundId} `);
+	if (req.params.roundName) finders.push(sql` and round.name = ${req.params.roundName} `);
 
-	if (!finders) {
+	if (finders.length < 1) {
 		return NotFound(req, res, 'No parameters for retrieval sent');
 	}
 
-	const roundData = await db.sequelize.query(`
+	const { rows: roundData } = await sql`
 		select
 			event.id eventId, event.name eventName, event.abbr eventAbbr, event.type eventType,
 			event.nsda_category nsdaCategory,
@@ -61,9 +65,9 @@ export async function getSchematic (req,res) {
 		from (event, round, timeslot, tourn)
 
 		where 1=1
-			and event.tourn = :tournId
+			and event.tourn = ${req.params.tournId}
 			and tourn.id    = event.tourn
-			${finders}
+			${sql.join(finders, sql` `)}
 			and event.id    = round.event
 			and round.published > 0
 			and round.timeslot = timeslot.id
@@ -74,10 +78,7 @@ export async function getSchematic (req,res) {
 				and panel.id = ballot.panel
 				and ballot.entry > 0
 			)
-	`, {
-		replacements: { ...req.params },
-		type: db.Sequelize.QueryTypes.SELECT,
-	});
+	`.execute(db);
 
 	const rounds = roundData.map( (round) => {
 
@@ -117,7 +118,7 @@ export async function getSchematic (req,res) {
 		return parsedRound;
 	});
 
-	if (!rounds) {
+	if (!rounds.length) {
 		return NotFound(req, res,
 			`Round ${req.params.roundName} of ${req.params.eventAbbr} either does not exist or is not yet published.`
 		);
@@ -125,21 +126,17 @@ export async function getSchematic (req,res) {
 
 	const round = rounds[0];
 
-	const rawEventSettings = await db.sequelize.query(`
-		select
-			es.id, es.tag, es.value, es.value_date valueDate, es.value_text valueText
-		from event_setting es, round
-		where 1=1
-			and round.id = :roundId
-			and es.event = round.event
-			and es.tag IN (:settingTags)
-	`, {
-		replacements: {
-			roundId: round.id,
-			settingTags : [
+	const { settings: eventSettings } = await db
+		.selectFrom('event')
+		.innerJoin('round', 'round.event', 'event.id')
+		.select(selectSettings({
+			table: 'event',
+			settings: [
 				'anonymous_public',
 				'pods',
 				'no_side_constraints',
+				'sidelock_elims',
+				'no_elim_sidelocks',
 				'not_nats',
 				'elim_decision_deadline',
 				'prelim_decision_deadline',
@@ -151,39 +148,35 @@ export async function getSchematic (req,res) {
 				'neg_label',
 				'prep_offset',
 			],
-		},
-		type: db.Sequelize.QueryTypes.SELECT,
-	});
+		}))
+		.where('round.id', '=', round.id)
+		.executeTakeFirstOrThrow();
 
-	const sets = settingsMapper(rawEventSettings);
-	round.Event.Settings = sets.settings;
+	round.Event.Settings = eventSettings ?? {};
 
 	// Mapping start times and decision deadlines. Doing it here and not on the
 	// front end because syncing up this logic together with reactivity is a
 	// right royal nightmare, and I don't trust other frontends to do it
 	// properly either because localization can lie.
 
-	round.times = showFlightTimes(round, req.person.tz);
+	round.times = showFlightTimes(round, req.person?.tz || 'UTC');
 
 	// Now the publication level determines what the person gets back.  Entry
 	// List is the easiest.
 
 	if (round.published === 'entryList' || round.published === 'prelimChambers') {
 
-		const rawEntries = await db.sequelize.query(`
+		const { rows: rawEntries } = await sql`
 			select
 				entry.id, entry.code,
 				section.bye, section.letter chamber
 			from (panel section, ballot, entry)
 			where 1=1
-				and section.round = :roundId
+				and section.round = ${round.id}
 				and section.id = ballot.panel
 				and ballot.entry = entry.id
 			order by entry.code
-		`, {
-			replacements: { roundId: round.id },
-			type: db.Sequelize.QueryTypes.SELECT,
-		});
+		`.execute(db);
 
 		round.Entries = rawEntries.map( (entry) => {
 			const e = { ...entry };
@@ -194,28 +187,28 @@ export async function getSchematic (req,res) {
 
 	} else if (round.published === 'full' || round.published === 'noJudges') {
 
-		const rawPanels = await db.sequelize.query(`
+		const { rows: rawPanels } = await sql`
 			select panel.id,
 				panel.letter, panel.flight, panel.bye,
 				room.id roomId, room.name as roomName,
 				room.notes as roomNotes, room.url as roomUrl,
-				ps.value as hybrid
+				ps.value as hybrid,
+				flip_status.value as flipStatus
 			from panel
 
 				left join panel_setting ps
 					on ps.panel = panel.id
 					and ps.tag = 'online_hybrid'
 
+				left join panel_setting flip_status
+					on flip_status.panel = panel.id
+					and flip_status.tag = 'flip_status'
+
 				left join room on panel.room = room.id
 
-			where panel.round = :roundId
+			where panel.round = ${round.id}
 				order by panel.bye, room.name, panel.flight
-		`, {
-			replacements: {
-				roundId: round.id,
-			},
-			type: db.Sequelize.QueryTypes.SELECT,
-		});
+		`.execute(db);
 
 		round.Sections = rawPanels.reduce((acc, section) => {
 
@@ -240,11 +233,32 @@ export async function getSchematic (req,res) {
 			delete section.roomUrl;
 			delete section.roomNotes;
 
+			// the sides shown are provisional until the entries flip for them
+			if (!sideVisible({ type: round.type }, section.flipStatus, round.Event.Settings)) {
+				section.sidesPending = true;
+			}
+			delete section.flipStatus;
+
 			acc[section.id] = section;
 			return acc;
 		}, {});
 
-		const rawBallots = await db.sequelize.query(`
+		// An elim pairing sets the sides when the entries met before and one is due Aff
+		// (round_elim_dueaff.mas); classic's postings mark those Locked
+		const pending = Object.values(round.Sections).filter((section) => section.sidesPending);
+		if (pending.length) {
+			const meetings = await panelRepo.getMeetings(db, pending.map((section) => section.id));
+			for (const section of pending) {
+				const lock = sideLock({
+					event: { settings: round.Event.Settings },
+					round: { type: round.type },
+					dueAff: dueAff(meetings.get(section.id) ?? [], round.name),
+				});
+				if (lock === 'history') delete section.sidesPending;
+			}
+		}
+
+		const { rows: rawBallots } = await sql`
 			select
 				section.id sectionId,
 				ballot.side, ballot.speakerorder, ballot.chair,
@@ -266,17 +280,12 @@ export async function getSchematic (req,res) {
 					and pod.tag = 'pod'
 
 			where 1=1
-				and section.round = :roundId
+				and section.round = ${round.id}
 				and section.id = ballot.panel
 				and ballot.entry = entry.id
 
 			order by ballot.chair, ballot.judge, ballot.side
-		`, {
-			replacements: {
-				roundId: round.id,
-			},
-			type: db.Sequelize.QueryTypes.SELECT,
-		});
+		`.execute(db);
 
 		rawBallots.forEach( (ballot) => {
 
@@ -295,11 +304,11 @@ export async function getSchematic (req,res) {
 				};
 			}
 
-			if (round.published === 'full') {
+			if (round.published === 'full' && ballot.judgeId) {
 				if (!round.Sections[ballot.sectionId].Judges[ballot.judgeId]) {
 
 					const judge = {
-						id     : ballot.id,
+						id     : ballot.judgeId,
 						first  : ballot.judgeFirst,
 						last   : ballot.judgeLast,
 					};
@@ -308,7 +317,7 @@ export async function getSchematic (req,res) {
 					if (ballot.chair) judge.chair = ballot.chair;
 					if (ballot.judgeCode) judge.code = ballot.judgeCode;
 
-					if (round.Event.Settings.anonymousPublic) {
+					if (round.Event.Settings.anonymous_public) {
 						delete ballot.judgeFirst;
 						delete ballot.judgeLast;
 						delete judge.first;
@@ -320,8 +329,12 @@ export async function getSchematic (req,res) {
 			}
 		});
 
-		if (round.postPrimary) {
-			const brackets = await entryWins({ roundId: round.id, eventId: round.Event.id });
+		if (round.postPrimary && round.Event) {
+
+			const brackets = await entryWins({
+				roundId: round.id,
+				eventId: round.Event.id
+			});
 
 			Object.keys(round.Sections).forEach( (sectionId) => {
 
@@ -363,11 +376,11 @@ const showFlightTimes = (round, personTz = undefined) => {
 
 		// Start Time
 		const offset = {};
-		if (round.Event.Settings?.flightOffset && tick > 0) {
-			offset.minutes = tick * parseInt(round.Event.Settings.flightOffset);
+		if (round.Event.Settings?.flight_offset && tick > 0) {
+			offset.minutes = tick * parseInt(round.Event.Settings.flight_offset);
 		} else if (tick > 0) {
 			// Do not display flight differentials unless there's an offset;
-			continue;
+			break;
 		}
 
 		flightTimes.start= parseDateTime({
@@ -376,10 +389,10 @@ const showFlightTimes = (round, personTz = undefined) => {
 		});
 
 		// Prep Room Draw time offset for Extemp.
-		if (round.Event.Settings.prepOffset) {
-			offset.minutes = -1 * round.Event.Settings.prepOffset;
-			if (round.Event.Settings.flightOffset && tick > 0) {
-				offset.minutes += tick * parseInt(round.Event.Settings.flightOffset);
+		if (round.Event.Settings.prep_offset) {
+			offset.minutes = -1 * round.Event.Settings.prep_offset;
+			if (round.Event.Settings.flight_offset && tick > 0) {
+				offset.minutes += tick * parseInt(round.Event.Settings.flight_offset);
 			}
 
 			flightTimes.draw = parseDateTime({
@@ -394,7 +407,7 @@ const showFlightTimes = (round, personTz = undefined) => {
 
 		flightTimes.tz = [round.tz];
 
-		if ( round.Event.Settings.onlineMode
+		if ( round.Event.Settings.online_mode
 			&& personTz
 			&& personTz !== round.tz
 		) {
@@ -408,20 +421,20 @@ const showFlightTimes = (round, personTz = undefined) => {
 		offset.minutes = 0;
 
 		if (['prelim', 'highhigh', 'highlow', 'snaked_prelim'].includes(round.type)) {
-			if (round.Event.Settings.prelimDecisionDeadline) {
-				offset.minutes = parseInt(round.Event.Settings.prelimDecisionDeadline);
+			if (round.Event.Settings.prelim_decision_deadline) {
+				offset.minutes = parseInt(round.Event.Settings.prelim_decision_deadline);
 			}
 		} else {
-			if (round.Event.Settings.elimDecisionDeadline) {
-				offset.minutes = round.Event.Settings.elimDecisionDeadline;
-			} else if (round.Event.Settings.prelimDecisionDeadline) {
-				offset.minutes = parseInt(round.Event.Settings.prelimDecisionDeadline);
+			if (round.Event.Settings.elim_decision_deadline) {
+				offset.minutes = parseInt(round.Event.Settings.elim_decision_deadline);
+			} else if (round.Event.Settings.prelim_decision_deadline) {
+				offset.minutes = parseInt(round.Event.Settings.prelim_decision_deadline);
 			}
 		}
 
 		if (offset.minutes > 0) {
-			if (round.Event.Settings.flightOffset && tick > 0) {
-				offset.minutes += tick * parseInt(round.Event.Settings.flightOffset);
+			if (round.Event.Settings.flight_offset && tick > 0) {
+				offset.minutes += tick * parseInt(round.Event.Settings.flight_offset);
 			}
 
 			flightTimes.deadline = parseDateTime({

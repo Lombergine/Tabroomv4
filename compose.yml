@@ -1,0 +1,82 @@
+name: tabroom-dev
+services:
+    nginx:
+        container_name: nginx
+        image: nginx:latest
+        ports:
+            - '80:80'
+            - '443:443'
+        volumes:
+            - ../nginx.conf:/etc/nginx/conf.d/tabroom.conf:ro
+            # optional mkcert pair for https; see schemats/doc/nginx.dev.tabroom.com.sample
+            - ../certs:/etc/nginx/certs:ro
+        networks:
+            default:
+                aliases:
+                    - dev.tabroom.com
+                    - api.dev.tabroom.com
+    indexcards:
+        container_name: indexcards-dev
+        build:
+            context: .
+            dockerfile: ./indexcards/Dockerfile
+            target: dev
+        ports:
+            - '8001:8001'
+        environment:
+            # where the app runs, for telemetry. deathstar sets the same keys per host and container
+            OTEL_RESOURCE_ATTRIBUTES: host.name=dev,container.name=indexcards-dev,service.instance.id=dev-indexcards-dev
+            # the redis container in the nsda stack. config.json is shared with the host, where it's localhost
+            REDIS_URL: redis://redis:6379
+        # loki labels job and container. The driver always sets host to the machine's hostname itself.
+        # Needs the driver plugin once per machine:
+        #   docker plugin install grafana/loki-docker-driver:3.7.8-amd64 --alias loki --grant-all-permissions
+        logging:
+            driver: loki
+            options:
+                loki-url: http://localhost:3100/loki/api/v1/push
+                loki-external-labels: job=indexcards,container=indexcards-dev
+                # don't block the app when the nsda stack (and loki) isn't running
+                mode: non-blocking
+                loki-retries: '2'
+                max-size: 100m
+                max-file: '3'
+        volumes:
+            - ./indexcards/api:/app/indexcards/api
+            # mounted so config edits (e.g. telemetry endpoints) only need a restart, not a rebuild
+            - ./indexcards/config:/app/indexcards/config:ro
+    schemats:
+        container_name: schemats-dev
+        build:
+            context: .
+            dockerfile: ./schemats/Dockerfile
+            target: dev
+        command: sh -c "npm run dev -- --host 0.0.0.0 & npm run storybook -- --host 0.0.0.0 & wait"
+        ports:
+            - '9000:9000'
+            - '6006:6006'
+        environment:
+            # standard OpenTelemetry variables, read by src/instrumentation.server.ts. No endpoint, no telemetry
+            OTEL_EXPORTER_OTLP_METRICS_ENDPOINT: http://prometheus:9090/api/v1/otlp/v1/metrics
+            OTEL_METRIC_EXPORT_INTERVAL: '15000'
+            OTEL_RESOURCE_ATTRIBUTES: host.name=dev,container.name=schemats-dev,service.instance.id=dev-schemats-dev
+            # trust the mkcert CA for server-side fetches to https://api.dev.tabroom.com.
+            # Node only warns when the file is missing. See schemats/doc/nginx.dev.tabroom.com.sample
+            NODE_EXTRA_CA_CERTS: /certs/rootCA.pem
+        logging:
+            driver: loki
+            options:
+                loki-url: http://localhost:3100/loki/api/v1/push
+                loki-external-labels: job=schemats,container=schemats-dev
+                mode: non-blocking
+                loki-retries: '2'
+                max-size: 100m
+                max-file: '3'
+        volumes:
+            - ./schemats/src:/app/schemats/src
+            - ../certs:/certs:ro
+
+networks:
+    default:
+        external: true
+        name: nsda-network

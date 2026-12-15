@@ -1,9 +1,9 @@
 <script lang="ts">
-	import { createRestTourns } from '$indexcards';
-	import SchoolYearSelector from '$lib/components/forms/schoolYearSelector.svelte';
-	import TournResults from '$lib/components/tables/tournResults.svelte';
-	import { handleOrval } from '$lib/helpers/query';
-	import Sidebar from '$lib/layouts/Sidebar.svelte';
+	import { createRestTourns } from '#indexcards';
+	import SchoolYearSelector from '#lib/components/forms/schoolYearSelector.svelte';
+	import TournResults from '#lib/components/tables/tournResults.svelte';
+	import { handleOrval } from '#lib/helpers/query.ts';
+	import WithSidebar from '#lib/layouts/WithSidebar.svelte';
 	import { SvelteDate } from 'svelte/reactivity';
 
 	const now = new SvelteDate();
@@ -30,23 +30,22 @@
 		publishedResults: true,
 		startAfter: schoolYearStart.toISOString(),
 		startBefore: schoolYearEnd.toISOString(),
-	}));
+	}), () => ({ query: { meta: { persist: true } } }));
 
 	const tournsData = $derived(handleOrval(tournsQuery));
 
 </script>
-<div class="flex w-full flex-col lg:flex-row">
-	<div class="main">
-		<TournResults data={tournsData} />
-	</div>
+<WithSidebar>
+	<TournResults data={tournsData} />
 
-	<Sidebar>
+	{#snippet sidebar()}
 		<div class="sidenote">
-			<h5 class='my-0 border-b border-secondary-500 pb-0 leading-8 mb-2'>
+			<h5 class='my-0 border-b border-accent pb-0 leading-8 mb-2'>
 				School Year
 			</h5>
 
 			<SchoolYearSelector
+				hideLabel
 				oldestYear={2011}
 				bind:value={schoolYearValue}
 			/>
@@ -56,5 +55,5 @@
 				through Jun 30, {schoolYearEnd.getFullYear()} ({schoolYearValue}).
 			</p>
 		</div>
-	</Sidebar>
-</div>
+	{/snippet}
+</WithSidebar>

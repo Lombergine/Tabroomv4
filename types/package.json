@@ -1,0 +1,28 @@
+{
+	"name": "@tabroom/types",
+	"version": "1.0.0",
+	"type": "module",
+	"main": "./dist/index.js",
+	"types": "./dist/index.d.ts",
+	"exports": {
+	  ".": {
+		"types": "./dist/index.d.ts",
+		"import": "./dist/index.js"
+	  },
+	  "./constants": {
+		"types": "./dist/src/constants.d.ts",
+		"import": "./dist/src/constants.js"
+	  }
+	},
+	"scripts": {
+	  "build": "tsc --build",
+	  "typecheck": "tsc --noEmit",
+	  "lint": "oxlint .",
+	  "lint:fix": "oxlint --fix .",
+	  "dev": "tsc --watch"
+	},
+	"dependencies": {
+	  "zod": "^4.6.5",
+	  "zod-openapi": "^6.0.2"
+	}
+  }

@@ -1,5 +1,8 @@
-import axios from 'axios';
-import notify from '../../helpers/blast.js';
+import { sql } from 'kysely';
+import { db as kdb } from '../../data/database.js';
+import { summon } from '../../repos/utils/index.js';
+import changeLogRepo from '../../repos/changeLogRepo.js';
+import { notify } from '../../services/notifications/notify.js';
 import config from '../../config.js';
 import logger from '../../helpers/logger.js';
 import {
@@ -46,7 +49,7 @@ export async function getTabroomUsage(req, res) {
 // Show data about an individual machine; this is useful mostly in bringing up
 // machines.
 export async function getTabroomInstance(req, res) {
-	const linodeData = await axios.get(
+	const response = await fetch(
 		`${config.linode.api_url}/instances/${req.params.linodeId}`,
 		{
 			headers : {
@@ -57,39 +60,57 @@ export async function getTabroomInstance(req, res) {
 		},
 	);
 
-	if (req.returnToSender) {
-		return linodeData.data;
+	if (!response.ok) {
+		throw new Error(`Linode ${response.status} ${response.statusText}`);
 	}
 
-	return res.status(200).json(linodeData.data);
+	const linodeData = await response.json();
+
+	if (req.returnToSender) {
+		return linodeData;
+	}
+
+	return res.status(200).json(linodeData);
 };
 
 // Simple counter of how many servers are currently running to display in the
 // header of cloud service administrators.
 export async function getTabroomInstanceCounts(req, res) {
-	const tabwebCount = await req.db.sequelize.query(`
+	const { rows: tabwebCount } = await sql`
 		select
 			count(distinct id) as count
 		from server
 			where 1=1
 			and hostname like 'tabweb%'
 			and status = 'running'
-	`, {
-		type: req.db.Sequelize.QueryTypes.SELECT,
-	});
+	`.execute(kdb);
 
 	if (tabwebCount && tabwebCount.length > 0) {
 		return res.status(200).json({ ...tabwebCount[0] });
 	}
 };
 
+// who to credit in server messages, which read "<name> <email> has ...".
+// while su'd: "Admin Name admin@email while su'd as Person Name person@email"
+const whoDunnit = (req) => {
+	const { person } = req;
+	const su = req.auth.su;
+	return {
+		name: su
+			? `${su.first} ${su.last} ${su.email} while su'd as ${person.first} ${person.last}`
+			: `${person.first} ${person.last}`,
+		email: person.email,
+	};
+};
+
 // API facing functions that will bring up or destroy machines.
 export async function changeInstanceCount(req, res) {
+	const who = whoDunnit(req);
 	const user = {
-		su    : req.session.su,
-		id    : req.session.person,
-		name  : `${req.person.name}`,
-		email : req.person.email,
+		su    : req.auth.su?.id ?? null,
+		id    : req.person.id,
+		name  : who.name,
+		email : who.email,
 	};
 
 	const serverCount = parseInt(req.params.target) || parseInt(req.body.target) || 0;
@@ -117,40 +138,49 @@ export async function rebootInstance(req, res) {
 		});
 	}
 
+	const who = whoDunnit(req);
 	const resultMessages = [
-		`${req.person.name} ${req.person.email} has REBOOTED ${machine}:\n`,
+		`${who.name} ${who.email} has REBOOTED ${machine}:\n`,
 		'\n',
 	];
 
 	try {
 
-		const rebootReply = await axios.post(
+		const rebootReply = await fetch(
 			`${config.linode.api_url}/instances/${machine.id}/reboot`,
-			{},
 			{
+				method  : 'POST',
 				headers : {
 					Authorization  : `Bearer ${config.linode.api_token}`,
 					'Content-Type' : 'application/json',
 					Accept         : 'application/json',
 				},
+				body : JSON.stringify({}),
 			},
 		);
 
-		if (parseInt(rebootReply.status) === 200) {
-			resultMessages.push(`Machine ${machine.label} reboot request successful. This operation will take a few minutes.`);
+		if (!rebootReply.ok) {
+			const errors = await rebootReply.text();
+			logger.error(errors);
+
+			return res.status(200).json({
+				message: `Rebooting ${machine.label} failed with response code ${rebootReply.status} ${rebootReply.statusText} and errors ${errors}`,
+			});
 		}
+
+		resultMessages.push(`Machine ${machine.label} reboot request successful. This operation will take a few minutes.`);
 
 	} catch (err) {
 
-		logger.error(err.response.data);
+		logger.error(err.message);
 
 		return res.status(200).json({
-			message: `Deleting ${machine.label} failed with response code ${err.response.status} ${err.response.statusText} and errors ${err.response?.data?.errors}`,
+			message: `Rebooting ${machine.label} failed: ${err.message}`,
 		});
 	}
 
-	await req.db.changeLog.create({
-		person     : req.session.su || req.session.person,
+	await changeLogRepo.createChangeLog(kdb, {
+		person     : req.auth.su?.id ?? req.person.id,
 		tag        : 'sitewide',
 		created_at : new Date(),
 		description: resultMessages.join('\n'),
@@ -165,22 +195,19 @@ export async function rebootInstance(req, res) {
 
 const notifyCloudAdmins = async (req, log, subject) => {
 
-	const cloudAdmins = await req.db.sequelize.query(`
+	const { rows: cloudAdmins } = await sql`
 		select distinct person.id
 			from person, person_setting ps
 		where person.id = ps.person
-			and ps.tag = :tag
-	`, {
-		replacements: { tag: 'system_administrator' },
-		type: req.db.sequelize.QueryTypes.SELECT,
-	});
+			and ps.tag = ${'system_administrator'}
+	`.execute(kdb);
 
 	let sender = '';
 
-	if (req.session.su) {
-		sender = await req.db.summon(req.db.person, req.session.su);
+	if (req.auth.su) {
+		sender = await summon(kdb, 'person',req.auth.su.id);
 	} else {
-		sender = await req.db.summon(req.db.person, req.session.person);
+		sender = await summon(kdb, 'person',req.person.id);
 	}
 
 	const adminIds = cloudAdmins.map( item => item.id );
@@ -188,13 +215,9 @@ const notifyCloudAdmins = async (req, log, subject) => {
 	const message = {
 		ids     : adminIds,
 		html    : log,
-		from    : `${sender.first} ${sender.last} <${sender.email}>`,
+		replyTo : `${sender.first} ${sender.last} <${sender.email}>`,
 		subject : `Tabroom Cloud Change: ${subject}`,
 	};
-
-	if (config.linode.notify_slack) {
-		message.emailInclude = [config.linode.notify_slack];
-	}
 
 	const emailResponse = await notify(message);
 	return emailResponse;

@@ -1,7 +1,7 @@
 <script lang="ts" module>
 	import { defineMeta } from '@storybook/addon-svelte-csf';
-	import { expect, userEvent, within } from 'storybook/test';
-	import type { InboxMessage } from '$indexcards/schemas';
+	import { expect, userEvent, waitFor, within } from 'storybook/test';
+	import type { InboxMessage } from '#indexcards/schemas';
 	import {
 		getUserInboxMarkAllReadMockHandler,
 		getUserInboxGetMessageMockHandler,
@@ -10,7 +10,7 @@
 		getUserInboxMockHandler,
 		getUserInboxUnreadMockHandler,
 		getUserInboxMarkUnreadMockHandler,
-	} from '$indexcards/index.msw';
+	} from '#indexcards/index.msw';
 	import InboxPage from '../../../../routes/user/inbox/+page.svelte';
 
 	const nowISO = '2026-04-22T12:00:00.000Z';
@@ -24,8 +24,8 @@
 				subject: unread ? `Unread notice ${id}` : `Read notice ${id}`,
 				body: `<p>This is message ${id}.</p>`,
 				url: null,
-				visibleAt: `2026-04-${String(10 + idx).padStart(2, '0')}T09:00:00.000Z`,
-				readAt: unread ? null : nowISO,
+				visible_at: new Date(Date.parse(nowISO) - (idx + 1) * 3_600_000).toISOString(),
+				read_at: unread ? null : nowISO,
 				Tourn: {
 					id: 100 + id,
 					name: `Tournament ${id}`,
@@ -45,9 +45,17 @@
 		let inbox = createInboxMessages(count);
 
 		return [
-			getUserInboxMockHandler(() => inbox),
+			getUserInboxMockHandler(({ request }) => {
+				const { searchParams } = new URL(request.url);
+				const limit = Number(searchParams.get('limit') ?? 50);
+				const offset = Number(searchParams.get('offset') ?? 0);
+				return {
+					items: inbox.slice(offset, offset + limit).map(({ body: _body, Email: _email, ...item }) => item),
+					total: inbox.length,
+				};
+			}),
 			getUserInboxUnreadMockHandler(() => ({
-				count: inbox.filter((msg) => !msg.readAt).length,
+				count: inbox.filter((msg) => !msg.read_at).length,
 			})),
 			getUserInboxGetMessageMockHandler((info) => {
 				const messageId = Number(info.params.messageId ?? 0);
@@ -56,11 +64,11 @@
 			getUserInboxMarkReadMockHandler((info) => {
 				const messageId = Number(info.params.messageId ?? 0);
 				inbox = inbox.map((msg) =>
-					msg.id === messageId ? { ...msg, readAt: nowISO } : msg,
+					msg.id === messageId ? { ...msg, read_at: nowISO } : msg,
 				);
 			}),
 			getUserInboxMarkAllReadMockHandler(() => {
-				inbox = inbox.map((msg) => ({ ...msg, readAt: nowISO }));
+				inbox = inbox.map((msg) => ({ ...msg, read_at: nowISO }));
 			}),
 			getUserInboxMarkDeletedMockHandler((info) => {
 				const messageId = Number(info.params.messageId ?? 0);
@@ -69,7 +77,7 @@
 			getUserInboxMarkUnreadMockHandler((info) => {
 				const messageId = Number(info.params.messageId ?? 0);
 				inbox = inbox.map((msg) =>
-					msg.id === messageId ? { ...msg, readAt: null } : msg,
+					msg.id === messageId ? { ...msg, read_at: null } : msg,
 				);
 			}),
 		];
@@ -128,6 +136,32 @@
 		msw: {
 			handlers: createInboxHandlers(30),
 		},
+	}}
+/>
+
+<Story
+	name="Several Pages"
+	parameters={{
+		msw: {
+			handlers: createInboxHandlers(120),
+		},
+	}}
+	play={async ({ canvasElement, step }) => {
+		const canvas = within(canvasElement);
+
+		await step('show the newest page first', async () => {
+			await expect(await canvas.findByText('1-50 of 120')).toBeInTheDocument();
+			await expect(canvas.getByText('Unread notice 2')).toBeInTheDocument();
+		});
+
+		await step('page to the last messages', async () => {
+			await userEvent.click(canvas.getByRole('button', { name: 'Next page' }));
+			await expect(await canvas.findByText('Read notice 52')).toBeInTheDocument();
+			await waitFor(() => expect(canvas.getByRole('button', { name: 'Next page' })).toBeEnabled());
+			await userEvent.click(canvas.getByRole('button', { name: 'Next page' }));
+			await expect(await canvas.findByText('101-120 of 120')).toBeInTheDocument();
+			await expect(await canvas.findByText('Unread notice 120')).toBeInTheDocument();
+		});
 	}}
 />
 

@@ -1,9 +1,11 @@
 import { getFollowers } from '../../../helpers/followers.js';
-import logger from '../../../helpers/logger.js';
-import { notify } from '../../../helpers/blast.js';
+import { notify } from '../../../services/notifications/notify.js';
 import { blastRoundPairing } from '../round/blast.js';
 import { BadRequest, Forbidden } from '../../../helpers/problem.js';
-import db from '../../../data/db.js';
+import { sql } from 'kysely';
+import { db as kdb } from '../../../data/database.js';
+import { summon } from '../../../repos/utils/index.js';
+import changeLogRepo from '../../../repos/changeLogRepo.js';
 
 // Refactor this so that it will allow an event/category only user to blast only those
 // events which they personally have access to.  Also remove all the deps and instead
@@ -15,7 +17,7 @@ export async function blastTimeslotMessage(req, res) {
 		return BadRequest(req, res,`No message to blast was input`);
 	}
 
-	req.body.timeslotId = req.session.timeslot?.id;
+	req.body.timeslotId = req.params.timeslotId;
 
 	if (!req.body.timeslotId) {
 		return BadRequest(req, res, `No timeslot to blast was sent`);
@@ -23,53 +25,45 @@ export async function blastTimeslotMessage(req, res) {
 
 	delete req.body.roundId;
 	const options = {};
+	const timeslot = await summon(kdb, 'timeslot', req.params.timeslotId);
 
-	if (
-		req.session.perms.tourn[req.session.tourn.id] !== 'owner'
-		&& req.session.perms.tourn[req.session.tourn.id] !== 'tabber'
-	) {
-		if (req.session.perms.event) {
-			options.limits = { event: req.session.perms.event };
-		} else {
-			return Forbidden(req, res, 'You do not have access to any rounds to blast');
-		}
+	// tourn-wide tab blasts the whole timeslot; event tabbers only their own events. getFollowers reads the keys
+	if (!await req.actor.can('tourn', 'write', timeslot.tourn)) {
+		const { ids } = await req.actor.which('event', 'write', { tourn: timeslot.tourn });
+		if (!ids.length) return Forbidden(req, res, 'You do not have access to any rounds to blast');
+		options.limits = { event: Object.fromEntries(ids.map(id => [id, true])) };
 	}
 
 	const personIds = await getFollowers(req.body, options);
-	const tourn = await db.summon(db.tourn, req.params.tournId);
+	const tourn = await summon(kdb, 'tourn',req.params.tournId);
 
 	const notifyResponse = await notify({
-		from        : `${tourn.name} <${tourn.webname}@www.tabroom.com>` ,
-		fromAddress : `<${tourn.webname}@www.tabroom.com>`               ,
-		ids         : personIds                                           ,
-		text        : req.body.message                                    ,
+		ids   : personIds,
+		text  : req.body.message,
+		kind  : 'tourn',
+		tourn : tourn.id,
 	});
 
-	if (notifyResponse.error) {
-		logger.error(notifyResponse.message);
-		return res.status(200).json(notifyResponse);
+	let roundQuery = kdb.selectFrom('round')
+		.select('id')
+		.where('timeslot', '=', req.params.timeslotId);
+
+	if (req.events?.length) {
+		roundQuery = roundQuery.where('event', 'in', req.events);
 	}
 
-	const whereTimeslot = { timeslot: req.params.timeslotId };
-
-	if (req.events) {
-		whereTimeslot.events = req.events;
-	}
-
-	const rounds = await db.round.findAll({
-		where: whereTimeslot,
-	});
+	const rounds = await roundQuery.execute();
 
 	const promises = [];
 
 	rounds.forEach( (round) => {
 
-		const pushPromise = db.changeLog.create({
+		const pushPromise = changeLogRepo.createChangeLog(kdb, {
 			tag    : 'blast',
-			person : req.session.person,
-			count  : notifyResponse.push?.count || 0,
+			person : req.person?.id,
+			count  : notifyResponse.jobs.push,
 			round  : round.id,
-			description : `${req.body.message} sent to whole timeslot. ${notifyResponse.inbox || 0} recipients`,
+			description : `${req.body.message} sent to whole timeslot. ${notifyResponse.messages} recipients`,
 		});
 
 		promises.push(pushPromise);
@@ -77,7 +71,7 @@ export async function blastTimeslotMessage(req, res) {
 
 	await Promise.all(promises);
 
-	const message = `Message sent to whole timeslot. ${notifyResponse.inbox || 0} recipients messaged, ${notifyResponse.web || 0} by web and ${notifyResponse.email || 0} by email`;
+	const message = `Message sent to whole timeslot. ${notifyResponse.messages} recipients messaged, ${notifyResponse.jobs.push} by web and ${notifyResponse.jobs.email} by email`;
 	return res.status(200).json({
 		error: false,
 		message,
@@ -92,34 +86,27 @@ export async function blastTimeslotPairings(req, res) {
 		timeslotId : req.params.timeslotId,
 	};
 
-	let queryLimit = '';
+	let queryLimit = sql``;
 
 	if (req.events?.length > 0) {
-		queryLimit = ` and round.event IN (:eventIds) `;
+		queryLimit = sql` and round.event IN (${sql.join(replacements.eventIds)}) `;
 	}
 
-	if (
-		req.session.perms.tourn[req.session.tourn.id] !== 'owner'
-		&& req.session.perms.tourn[req.session.tourn.id] !== 'tabber'
-	) {
+	const timeslot = await summon(kdb, 'timeslot', req.params.timeslotId);
 
-		if (req.session.perms.event) {
-			queryLimit += ` and round.event IN (:permEvents) `;
-			replacements.permEvents = Object.keys(req.session.perms.event);
-		} else {
-			return Forbidden(req, res, 'You do not have access to any rounds to blast');
-		}
+	// tourn-wide tab blasts every round in the timeslot; event tabbers only their own events' rounds
+	if (!await req.actor.can('tourn', 'write', timeslot.tourn)) {
+		const { ids } = await req.actor.which('event', 'write', { tourn: timeslot.tourn });
+		if (!ids.length) return Forbidden(req, res, 'You do not have access to any rounds to blast');
+		queryLimit = sql`${queryLimit} and round.event IN (${sql.join(ids)}) `;
 	}
 
-	const rounds = await db.sequelize.query(`
+	const { rows: rounds } = await sql`
 		select distinct round.id
 			from round
-		where round.timeslot = :timeslotId
+		where round.timeslot = ${replacements.timeslotId}
 			${queryLimit}
-	`, {
-		replacements,
-		type: db.sequelize.QueryTypes.SELECT,
-	});
+	`.execute(kdb);
 
 	const totals = {
 		web   : 0,
@@ -169,14 +156,14 @@ export async function messageFreeJudges(req, res) {
 		return BadRequest(req, res, `No timeslot to blast was sent`);
 	}
 
-	const freeJudgesQuery = `
+	const freeJudgesQuery = sql`
 		select
 			judge.id, judge.first, judge.last, judge.person,
 			GROUP_CONCAT(follower.person SEPARATOR ',') as followers
 		from judge, jpool_judge jpj, jpool_round jpr, round, person
 			left join follower on follower.judge = judge.id
-		where round.timeslot = :timeslotId
-			and round.site   = :siteId
+		where round.timeslot = ${req.body.timeslotId}
+			and round.site   = ${req.body.siteId}
 			and round.id     = jpr.round
 			and jpr.jpool    = jpj.jpool
 			and jpj.judge    = judge.id
@@ -201,10 +188,7 @@ export async function messageFreeJudges(req, res) {
 			)
 	`;
 
-	const freeJudges = await db.sequelize.query(freeJudgesQuery, {
-		replacements: { ...req.body },
-		type: db.sequelize.QueryTypes.SELECT,
-	});
+	const { rows: freeJudges } = await freeJudgesQuery.execute(kdb);
 
 	const totals = {
 		judges : 0 ,
@@ -212,7 +196,7 @@ export async function messageFreeJudges(req, res) {
 		emails : 0 ,
 	};
 
-	const tourn = await db.summon(db.tourn, req.params.tournId);
+	const tourn = await summon(kdb, 'tourn',req.params.tournId);
 	const promises = [];
 
 	for (const judge of freeJudges) {
@@ -221,7 +205,7 @@ export async function messageFreeJudges(req, res) {
 		const ids = [judge.person];
 
 		if (judge.followers) {
-			ids.push(...judge.followers.split(','));
+			ids.push(...judge.followers.split(',').map(Number));
 		}
 
 		const subject = `Judge ${judge.first} ${judge.last} Released`;
@@ -232,30 +216,30 @@ export async function messageFreeJudges(req, res) {
 			ids,
 			text,
 			subject,
-			from        : `${tourn.name} <${tourn.webname}@www.tabroom.com>` ,
-			fromAddress : `<${tourn.webname}@www.tabroom.com>`               ,
+			kind  : 'tourn',
+			tourn : tourn.id,
 		});
 
 		promises.push(promise);
 	}
 
-	await Promise.all(promises);
-	for (const promise of promises) {
-		totals.web += promise.web;
-		totals.email += promise.email;
+	for (const response of await Promise.all(promises)) {
+		totals.web += response.jobs.push;
+		totals.email += response.jobs.email;
 	}
 
-	const rounds = await db.round.findAll(
-		{ where: { timeslot: req.body.timeslotId } }
-	);
+	const rounds = await kdb.selectFrom('round')
+		.select('id')
+		.where('timeslot', '=', req.body.timeslotId)
+		.execute();
 
 	const logs = [];
 
 	rounds.forEach( (round) => {
-		const promise = db.changeLog.create({
+		const promise = changeLogRepo.createChangeLog(kdb, {
 			tag         : 'blast',
 			description : `${req.body.message} sent to ${totals.judges} people: ${totals.web} push and ${totals.email} emails`,
-			person      : req.session.person,
+			person      : req.person?.id,
 			round       : round.id,
 		});
 
@@ -282,14 +266,14 @@ export async function messageReleasedJudges(req, res) {
 		return BadRequest(req, res, `No timeslot to blast was sent`);
 	}
 
-	const releasedJudgesQuery = `
+	const releasedJudgesQuery = sql`
 		select
 			judge.id, judge.first, judge.last, judge.person,
 			GROUP_CONCAT(follower.person SEPARATOR ',') as followers
 		from judge, jpool_judge jpj, jpool_round jpr, round, person
 			left join follower on follower.judge = judge.id
-		where round.timeslot = :timeslotId
-			and round.site   = :siteId
+		where round.timeslot = ${req.body.timeslotId}
+			and round.site   = ${req.body.siteId}
 			and round.id     = jpr.round
 			and jpr.jpool    = jpj.jpool
 			and jpj.judge    = judge.id
@@ -314,10 +298,7 @@ export async function messageReleasedJudges(req, res) {
 			)
 	`;
 
-	const releasedJudges = await db.sequelize.query(releasedJudgesQuery, {
-		replacements: { ...req.body },
-		type: db.sequelize.QueryTypes.SELECT,
-	});
+	const { rows: releasedJudges } = await releasedJudgesQuery.execute(kdb);
 
 	const totals = {
 		judges : 0 ,
@@ -325,6 +306,7 @@ export async function messageReleasedJudges(req, res) {
 		emails : 0 ,
 	};
 
+	const tourn = await summon(kdb, 'tourn', req.params.tournId);
 	const promises = [];
 
 	for (const judge of releasedJudges) {
@@ -333,7 +315,7 @@ export async function messageReleasedJudges(req, res) {
 		const ids = [judge.person];
 
 		if (judge.followers) {
-			ids.push(...judge.followers.split(','));
+			ids.push(...judge.followers.split(',').map(Number));
 		}
 
 		const subject = `Judge ${judge.first} ${judge.last} Released`;
@@ -344,30 +326,31 @@ export async function messageReleasedJudges(req, res) {
 			ids,
 			text,
 			subject,
+			kind  : 'tourn',
+			tourn : tourn.id,
 		});
 
 		promises.push(notifyResponse);
 	}
 
-	await Promise.all(promises);
-
-	for (const promise of promises) {
-		totals.web += promise.web;
-		totals.email += promise.email;
+	for (const response of await Promise.all(promises)) {
+		totals.web += response.jobs.push;
+		totals.email += response.jobs.email;
 	}
 
-	const rounds = await db.round.findAll(
-		{ where: { timeslot:  req.body.timeslotId } }
-	);
+	const rounds = await kdb.selectFrom('round')
+		.select('id')
+		.where('timeslot', '=', req.body.timeslotId)
+		.execute();
 
 	const logs = [];
 
 	for (const round of rounds) {
-		const log = db.changeLog.create({
+		const log = changeLogRepo.createChangeLog(kdb, {
 			tag         : 'blast',
 			description : `${req.body.message} sent to ${totals.web + totals.email}
 					judges ${totals.web} push and ${totals.email} emails`,
-			person      : req.session.person,
+			person      : req.person?.id,
 			count       : totals.web + totals.emails,
 			round       : round.id,
 		});

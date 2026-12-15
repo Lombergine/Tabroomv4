@@ -1,9 +1,9 @@
 <script lang="ts">
-	import { createRestCircuit, createRestTourns } from '$indexcards';
-	import { handleOrval } from '$lib/helpers/query';
+	import { createRestCircuit, createRestTourns } from '#indexcards';
+	import { handleOrval } from '#lib/helpers/query.ts';
 	import { page } from '$app/state';
-	import YearSelector from '$lib/components/YearSelector.svelte';
-    import CircuitsCalendar from '$lib/components/tables/circuitsCalendar.svelte';
+	import YearSelector from '#lib/components/YearSelector.svelte';
+    import CircuitsCalendar from '#lib/components/tables/circuitsCalendar.svelte';
     import { goto } from '$app/navigation';
 
 	const seasonParam = page.url.searchParams.get('season');
@@ -37,18 +37,21 @@
 		}
 	});
 
-	const circuitQuery = createRestCircuit(() => (Number(page.params.id)));
+	const circuitQuery = createRestCircuit(
+		() => (Number(page.params.id)),
+		() => ({ query: { meta: { persist: true } } }),
+	);
 	const circuitData = $derived(handleOrval(circuitQuery));
 	const tournQuery = createRestTourns(() => ({
 		circuit: Number(page.params.id),
 		'fields[events]': 'abbr,type',
 		startAfter:  seasonStart.toISOString(),
 		startBefore: seasonEnd.toISOString(),
-	}));
+	}), () => ({ query: { meta: { persist: true } } }));
 	const tournsData = $derived(handleOrval(tournQuery));
 
 </script>
-<div class="bg-white pt-4">
+<div class="bg-surface pt-4">
 <p style="text-align: center;" class=" text-2xl lg:text-4xl">{circuitData?.name} District Calendar</p>
 	<YearSelector bind:startDate={seasonStart} bind:endDate={seasonEnd}/>
 

@@ -1,0 +1,45 @@
+/*
+ * Display rules for the judge's conflict sheet. The server decides what the judge may see and
+ * mark; this only words it.
+ */
+import type { ConflictCandidate, JudgeConflict } from '@tabroom/types';
+import { personName } from '#lib/helpers/text.ts';
+
+/** How a marked conflict reads: the entry code with its event, or the school or region name */
+export function conflictLabel(conflict: Pick<JudgeConflict, 'type' | 'Entry' | 'School' | 'Region'>): string {
+	switch (conflict.type) {
+		case 'entry': {
+			const code = conflict.Entry?.code ?? conflict.Entry?.name ?? 'An entry';
+			return conflict.Entry?.Event.abbr ? `${code} (${conflict.Entry.Event.abbr})` : code;
+		}
+		case 'school': return conflict.School?.name ?? 'A school';
+		case 'region': return conflict.Region?.name ?? 'A region';
+	}
+}
+
+/** Why an entry can't be marked, or null when it can */
+export function stateText(entry: Pick<ConflictCandidate, 'state' | 'School'>): string | null {
+	switch (entry.state) {
+		case 'open': return null;
+		case 'entry': return 'Marked';
+		case 'school': return `Conflicted through ${entry.School?.name ?? 'its school'}`;
+		case 'ownSchool': return 'Your school';
+	}
+}
+
+const studentNames = (entry: Pick<ConflictCandidate, 'Students'>): string[] =>
+	entry.Students.map(personName).filter(Boolean);
+
+export const studentList = (entry: Pick<ConflictCandidate, 'Students'>): string => studentNames(entry).join(', ');
+
+type Searchable = Pick<ConflictCandidate, 'code' | 'name' | 'School' | 'Students'>;
+
+/** Everything a judge might type to find an entry: its school, code, name, and competitors */
+export const searchText = (entry: Searchable): string =>
+	[entry.code, entry.name, entry.School?.name, ...studentNames(entry)].filter(Boolean).join(' ');
+
+/** Whether every word of the filter appears somewhere in the entry's search text */
+export function matchesFilter(entry: Searchable, filter: string): boolean {
+	const text = searchText(entry).toLowerCase();
+	return filter.toLowerCase().split(/\s+/).filter(Boolean).every((word) => text.includes(word));
+}

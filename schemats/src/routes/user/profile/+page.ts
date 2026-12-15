@@ -1,5 +1,14 @@
-import { redirect } from '@sveltejs/kit';
+import type { PageLoad } from './$types';
+import { prefetchUserNotifyPushQuery, prefetchUserProfileQuery, prefetchUserSessionsQuery } from '#indexcards';
 
-export function load() {
-	throw redirect(302, 'https://www.tabroom.com/user/login/profile.mhtml');
-}
+export const ssr = false;
+
+export const load: PageLoad = async ({ parent, fetch }) => {
+	const { queryClient } = await parent();
+
+	await Promise.all([
+		prefetchUserProfileQuery(queryClient, { fetcher: fetch }),
+		prefetchUserNotifyPushQuery(queryClient, { fetcher: fetch }),
+		prefetchUserSessionsQuery(queryClient, { fetcher: fetch }),
+	]);
+};

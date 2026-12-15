@@ -1,5 +1,7 @@
+import { db } from '../../data/database.js';
 import { NotFound } from '../../helpers/problem.js';
 import resultSetRepo from '../../repos/resultSetRepo.js';
+import { getRound } from '../../repos/roundRepo.js';
 import { tiebreakTypes } from '../../services/results/tiebreakTypes.js';
 
 export async function getResultSet(req,res) {
@@ -7,11 +9,11 @@ export async function getResultSet(req,res) {
 	// For now the site admins get to do nocache but nobody else does
 	let queryParams;
 	if (req.person?.site_admin) {
-		queryParams = { ...req.valid.query };
+		queryParams = { ...req.query };
 	}
 
 	const resultSet = await resultSetRepo.getResultSet(
-		{ ...req.valid.params },
+		{ ...req.params },
 		{ ...queryParams },
 	);
 	if (resultSet.length > 0) {
@@ -25,11 +27,11 @@ export async function getResultSets(req,res) {
 	// For now the site admins get to do nocache but nobody else does
 	let queryParams;
 	if (req.person?.site_admin) {
-		queryParams = { ...req.valid.query };
+		queryParams = { ...req.query };
 	}
 
 	const resultSet = await resultSetRepo.getResultSets(
-		{ ...req.valid.params },
+		{ ...req.params },
 		{ ...queryParams },
 	);
 
@@ -40,6 +42,12 @@ export async function getResultSets(req,res) {
 }
 
 export async function getTiebreaks(req, res) {
-	const answer = await tiebreakTypes({...req.valid.params});
+	const round = await getRound(db, req.params.roundId, { unpublished: false });
+
+	if (!round) {
+		return NotFound(req, res, 'No such round found');
+	}
+
+	const answer = await tiebreakTypes({ roundId: round.id });
 	return res.status(200).json(answer);
 }

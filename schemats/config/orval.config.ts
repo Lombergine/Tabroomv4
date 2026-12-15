@@ -1,13 +1,11 @@
+/// <reference types="node" />
 import path from 'node:path';
 import { defineConfig } from 'orval';
-//need to import dotenv as this is a totally self contained module.
-import { config } from 'dotenv';
-config({ quiet: true});
 
 export default defineConfig({
 	indexcards: {
 		input: {
-			target: `${process.env.INDEXCARDS_HOST}${process.env.INDEXCARDS_BASE_PATH ?? '/v1'}`,
+			target: `../../indexcards/api/routes/openapi/openapi.json`,
 			filters: {
 				tags: ['Orval'],
 			},
@@ -16,7 +14,7 @@ export default defineConfig({
 			client: 'svelte-query',
 			baseUrl: {
 				runtime: 'indexcardsApiBaseUrl()',
-				imports: [{ name: 'indexcardsApiBaseUrl', importPath: '$indexcards/runtime' }],
+				imports: [{ name: 'indexcardsApiBaseUrl', importPath: '#indexcards/runtime' }],
 			},
 			mock: true,
 			mode: 'split',

@@ -1,0 +1,21 @@
+import { Router } from 'express';
+import serversRouter from'./serversRouter.js';
+
+import * as controller from '../../../../controllers/admin/mailtestController.js';
+
+const router = Router();
+router.use('/servers', serversRouter);
+
+router.route('/mailtest/error').get(controller.throwTestError).openapi = {
+	path: '/admin/mailtest/error',
+	summary: 'Undocumented Endpoint',
+	tags: ['admin:mail'],
+	responses: {
+		'200': {
+			description: 'OK',
+		},
+		'401' : { $ref: '#/components/responses/Unauthorized' },
+	},
+};
+
+export default router;

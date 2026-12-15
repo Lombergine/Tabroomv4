@@ -1,12 +1,14 @@
-import axios from 'axios';
-import db from '../data/db.js';
+import { sql } from 'kysely';
+import { db } from '../data/database.js';
+import { summon } from '../repos/utils/index.js';
+import changeLogRepo from '../repos/changeLogRepo.js';
 import config from '../config.js';
-import notify from './blast.js';
+import { notify } from '../services/notifications/notify.js';
 import logger from './logger.js';
 
 export const showTabroomUsage = async () => {
 
-	const allStudents = await db.sequelize.query(`
+	const allStudents = (await sql`
 		select
 			count(distinct student.person) count
 		from student, entry_student es, entry, event, tourn
@@ -28,11 +30,9 @@ export const showTabroomUsage = async () => {
 					and timeslot.start < DATE_ADD(CURRENT_TIMESTAMP, INTERVAL 4 HOUR)
 					and timeslot.end > DATE_SUB(CURRENT_TIMESTAMP, INTERVAL 1 HOUR)
 			)
-	`, {
-		type: db.sequelize.QueryTypes.SELECT,
-	});
+	`.execute(db)).rows;
 
-	const onlineStudents = await db.sequelize.query(`
+	const onlineStudents = (await sql`
 		select
 			count(distinct student.person) count
 		from student, entry_student es, entry, event, tourn
@@ -62,11 +62,9 @@ export const showTabroomUsage = async () => {
 					and timeslot.start < DATE_ADD(CURRENT_TIMESTAMP, INTERVAL 4 HOUR)
 					and timeslot.end > DATE_SUB(CURRENT_TIMESTAMP, INTERVAL 1 HOUR)
 			)
-	`, {
-		type: db.sequelize.QueryTypes.SELECT,
-	});
+	`.execute(db)).rows;
 
-	const allJudges = await db.sequelize.query(`
+	const allJudges = (await sql`
 		select
 			count(distinct judge.person) count
 		from judge, category, tourn
@@ -84,11 +82,9 @@ export const showTabroomUsage = async () => {
 					and timeslot.start < DATE_ADD(CURRENT_TIMESTAMP, INTERVAL 4 HOUR)
 					and timeslot.end > DATE_SUB(CURRENT_TIMESTAMP, INTERVAL 1 HOUR)
 			)
-	`, {
-		type: db.sequelize.QueryTypes.SELECT,
-	});
+	`.execute(db)).rows;
 
-	const tournamentCount = await db.sequelize.query(`
+	const tournamentCount = (await sql`
 		select
 			count(distinct tourn.id) count
 		from tourn
@@ -104,18 +100,14 @@ export const showTabroomUsage = async () => {
 					and timeslot.start < DATE_ADD(CURRENT_TIMESTAMP, INTERVAL 4 HOUR)
 					and timeslot.end > DATE_SUB(CURRENT_TIMESTAMP, INTERVAL 1 HOUR)
 			)
-	`, {
-		type: db.sequelize.QueryTypes.SELECT,
-	});
+	`.execute(db)).rows;
 
-	const currentActiveUsers = await db.sequelize.query(`
+	const currentActiveUsers = (await sql`
 		select
 			count(distinct session.id) count
 		from session
 			where session.last_access > DATE_SUB(CURRENT_TIMESTAMP, INTERVAL 6 HOUR)
-	`, {
-		type: db.sequelize.QueryTypes.SELECT,
-	});
+	`.execute(db)).rows;
 
 	const totalUsers = (allJudges[0]?.count || 0)
 		+ (allStudents[0]?.count || 0)
@@ -123,16 +115,14 @@ export const showTabroomUsage = async () => {
 
 	let serverTarget = Math.ceil(totalUsers / (config.linode.users_per_server));
 
-	const overrides = await db.sequelize.query(`
+	const overrides = (await sql`
 		select
 			setting.*
 		from tabroom_setting setting
 		where 1=1
 			and setting.tag IN ('min_servers', 'max_servers')
 			and value_date > CURRENT_TIMESTAMP
-	`, {
-		type: db.sequelize.QueryTypes.SELECT,
-	});
+	`.execute(db)).rows;
 
 	for (const override of overrides) {
 
@@ -169,7 +159,7 @@ export const getLinodeInstances = async ( limit ) => {
 	let existingMachines = {};
 
 	try {
-		existingMachines = await axios.get(
+		const response = await fetch(
 			`${config.linode.api_url}/instances`,
 			{
 				headers : {
@@ -179,15 +169,19 @@ export const getLinodeInstances = async ( limit ) => {
 				},
 			},
 		);
+
+		if (!response.ok) {
+			throw new Error(`Linode ${response.status} ${response.statusText}`);
+		}
+
+		existingMachines = await response.json();
 	} catch (err) {
 		logger.error(`Error from Linode when polling new instances`);
 		logger.error(err.message);
 		return {};
 	}
 
-	const dbServers = await db.sequelize.query(`select * from server`,
-		{ type: db.sequelize.QueryTypes.SELECT }
-	);
+	const { rows: dbServers } = await sql`select * from server`.execute(db);
 
 	const serverByLinodeId = {};
 
@@ -197,7 +191,7 @@ export const getLinodeInstances = async ( limit ) => {
 
 	const databaseSyncs = [];
 
-	const tabroomMachines = existingMachines.data.data.filter( machine => {
+	const tabroomMachines = existingMachines.data.filter( machine => {
 
 		if (limit) {
 			if (
@@ -239,9 +233,9 @@ export const getLinodeInstances = async ( limit ) => {
 		const deletionPromises = [];
 
 		databaseSyncs.forEach( (machine) => {
-			const promise = db.server.destroy({
-				where: { hostname: machine.label },
-			});
+			const promise = db.deleteFrom('server')
+				.where('hostname', '=', machine.label)
+				.execute();
 			deletionPromises.push(promise);
 		});
 
@@ -250,12 +244,12 @@ export const getLinodeInstances = async ( limit ) => {
 		const creationPromises = [];
 
 		databaseSyncs.forEach( (machine) => {
-			const promise = db.server.create({
+			const promise = db.insertInto('server').values({
 				hostname   : machine.label,
 				status     : machine.status,
 				created_at : new Date(),
 				linode_id  : machine.id,
-			});
+			}).execute();
 
 			creationPromises.push(promise);
 		});
@@ -371,15 +365,16 @@ export const increaseLinodeCount = async (whodunnit, countNumber, silent) => {
 
 		try {
 
-			const creationReply = axios.post(
+			const creationReply = fetch(
 				`${config.linode.api_url}/instances`,
-				machineDefinition,
 				{
+					method  : 'POST',
 					headers : {
 						Authorization  : `Bearer ${config.linode.api_token}`,
 						'Content-Type' : 'application/json',
 						Accept         : 'application/json',
 					},
+					body : JSON.stringify(machineDefinition),
 				},
 			);
 
@@ -387,10 +382,10 @@ export const increaseLinodeCount = async (whodunnit, countNumber, silent) => {
 
 		} catch (err) {
 
-			logger.error(`Error returned by creation request: ${JSON.stringify(err)} `);
+			logger.error(`Error returned by creation request: ${err.message}`);
 
 			return {
-				message: `Machine creation ${hostname} failed with response code ${err.response?.status} ${err.response?.statusText} and errors`,
+				message: `Machine creation ${hostname} failed: ${err.message}`,
 			};
 		}
 		serialNumber++;
@@ -400,26 +395,29 @@ export const increaseLinodeCount = async (whodunnit, countNumber, silent) => {
 
 	for (const creationReply of replies) {
 
-		if (parseInt(creationReply.status) === 200) {
+		if (creationReply.ok) {
 
-			const data = creationReply.data;
+			const data = await creationReply.json();
 
-			await db.server.create({
+			await db.insertInto('server').values({
 				hostname   : data.label,
 				status     : 'provisioning',
 				created_at : new Date(),
 				linode_id  : data.id,
-			});
+			}).execute();
 
 			resultMessages.push('');
 			resultMessages.push(`Machine ${data.label} creation request successful.\n`);
 			resultMessages.push(`IPv4 ${data.ipv4[0]} IPv6 ${data.ipv6}\n`);
 			resultMessages.push(`Linode ID ${data.id} UUID ${data.host_uuid}\n`);
 			resultMessages.push(`Machine now queued for ansible deployment\n`);
+		} else {
+			resultMessages.push('');
+			resultMessages.push(`Machine creation failed with response code ${creationReply.status} ${creationReply.statusText} and errors ${await creationReply.text()}\n`);
 		}
 	}
 
-	await db.changeLog.create({
+	await changeLogRepo.createChangeLog(db, {
 		person     : whodunnit.id || 1,
 		tag        : 'sitewide',
 		created_at : new Date(),
@@ -481,9 +479,10 @@ export const decreaseLinodeCount = async (whodunnit, countNumber, silent) => {
 			const machine = matches[0];
 
 			try {
-				const deletionReply = await axios.delete(
+				const deletionReply = await fetch(
 					`${config.linode.api_url}/instances/${machine.linode_id}`,
 					{
+						method  : 'DELETE',
 						headers : {
 							Authorization  : `Bearer ${config.linode.api_token}`,
 							'Content-Type' : 'application/json',
@@ -492,33 +491,34 @@ export const decreaseLinodeCount = async (whodunnit, countNumber, silent) => {
 					},
 				);
 
-				if (parseInt(deletionReply.status) === 200) {
+				if (deletionReply.ok) {
 					resultMessages.push('');
 					resultMessages.push(`Machine ${hostname} deletion request successful.<br />`);
 					resultMessages.push(`Linode ID ${machine.linode_id}. UUID ${machine.uuid} terminating<br />`);
-					resultMessages.push(`${JSON.stringify(deletionReply.data)} <br />`);
+					resultMessages.push(`${JSON.stringify(await deletionReply.json())} <br />`);
 
 					destroyMe.push(hostname);
 
-					await db.sequelize.query(`delete from server where linode_id = :linodeId`,
-						{
-							replacements: { linodeId: machine.linode_id },
-							type: db.sequelize.QueryTypes.DELETE,
-						}
-					);
+					await db.deleteFrom('server')
+						.where('linode_id', '=', machine.linode_id)
+						.execute();
+				} else {
+					return {
+						message: `Deleting ${hostname} failed with response code ${deletionReply.status} ${deletionReply.statusText} and errors ${await deletionReply.text()}`,
+					};
 				}
 
 			} catch (err) {
 
 				return {
-					message: `Deleting ${hostname} failed with response code ${err.response.status} ${err.response.statusText} and errors ${err.response?.data?.errors}`,
+					message: `Deleting ${hostname} failed: ${err.message}`,
 				};
 			}
 		}
 		serialNumber++;
 	}
 
-	await db.changeLog.create({
+	await changeLogRepo.createChangeLog(db, {
 		person     : whodunnit.id || 1,
 		tag        : 'sitewide',
 		created_at : new Date(),
@@ -540,28 +540,25 @@ export const decreaseLinodeCount = async (whodunnit, countNumber, silent) => {
 
 export const notifyCloudAdmins = async (whodunnit, log, subject) => {
 
-	const cloudAdmins = await db.sequelize.query(`
+	const cloudAdmins = (await sql`
 		select distinct person.id
 			from person, person_setting ps
 		where person.id = ps.person
-			and ps.tag = :tag
-	`, {
-		replacements: { tag: 'system_administrator' },
-		type: db.sequelize.QueryTypes.SELECT,
-	});
+			and ps.tag = ${'system_administrator'}
+	`.execute(db)).rows;
 
 	let sender = {};
 
 	if (whodunnit.su) {
-		sender = await db.summon(db.person, whodunnit.su);
+		sender = await summon(db, 'person',whodunnit.su);
 	} else if (whodunnit.id) {
-		sender = await db.summon(db.person, whodunnit.id);
+		sender = await summon(db, 'person',whodunnit.id);
 	} else if (whodunnit.username === 'palmer') {
-		sender = await db.summon(db.person, 1);
+		sender = await summon(db, 'person',1);
 	} else if (whodunnit.username === 'hardy') {
-		sender = await db.summon(db.person, 3);
+		sender = await summon(db, 'person',3);
 	} else {
-		sender = await db.summon(db.person, 2);
+		sender = await summon(db, 'person',2);
 	}
 
 	const adminIds = cloudAdmins.map( item => item.id );
@@ -569,13 +566,9 @@ export const notifyCloudAdmins = async (whodunnit, log, subject) => {
 	const message = {
 		ids     : adminIds,
 		text    : log,
-		from    : `${sender.first} ${sender.last} <${sender.email}>`,
+		replyTo : `${sender.first} ${sender.last} <${sender.email}>`,
 		subject : `Tabroom Cloud Change: ${subject}`,
 	};
-
-	if (config.linode.notify_slack) {
-		message.emailInclude = [config.linode.notify_slack];
-	}
 
 	const emailResponse = await notify(message);
 	return emailResponse;
@@ -603,20 +596,24 @@ export const getProxyStatus = async(existingMachines) => {
 	const parsedProxyData = {};
 
 	try {
-		haproxyData = await axios.get(
-			`http://haproxy.${config.internal_domain}:9000/;json`,
-		);
+		const response = await fetch(`http://haproxy.${config.internal_domain}:9000/;json`);
+
+		if (!response.ok) {
+			throw new Error(`HAProxy ${response.status} ${response.statusText}`);
+		}
+
+		haproxyData = await response.json();
 	} catch (err) {
-		return `Could not connect to HAProxy.  Try again later. Error: ${JSON.stringify(err)} `;
+		return `Could not connect to HAProxy.  Try again later. Error: ${err.message} `;
 	}
 
-	allStatus.haproxyData = haproxyData.data;
+	allStatus.haproxyData = haproxyData;
 
 	// HAproxy's export format is so convoluted I swear Jon Bruschke designed
 	// it. Parse it down to a key value store organized by host that an actual
 	// human might find useful.
 
-	for (const proxy of haproxyData.data) {
+	for (const proxy of haproxyData) {
 
 		for (const row of proxy) {
 
@@ -642,10 +639,12 @@ export const getProxyStatus = async(existingMachines) => {
 	const metrics = [];
 
 	checkMachines.forEach( (machine) => {
-		const metric = axios.get(
-			`http://${machine.label}.${config.internal_domain}:9100/metrics`,
-		);
-		metrics.push(metric);
+		metrics.push(fetch(`http://${machine.label}.${config.internal_domain}:9100/metrics`).then((response) => {
+			if (!response.ok) {
+				throw new Error(`${machine.label} metrics ${response.status} ${response.statusText}`);
+			}
+			return response.text();
+		}));
 	});
 
 	let resolvedMetrics = [];
@@ -654,14 +653,14 @@ export const getProxyStatus = async(existingMachines) => {
 		resolvedMetrics = await Promise.all(metrics);
 	} catch (err) {
 		return {
-			message: `Not all machines could be connected to. Error: ${JSON.stringify(err)}`,
+			message: `Not all machines could be connected to. Error: ${err.message}`,
 		};
 	}
 	const metricsByMachine = {};
 
 	resolvedMetrics.forEach( (metric) => {
 		// Whoever designed this API without an easy hostname key should be set on fire
-		const outputArray = metric.data.split('\n');
+		const outputArray = metric.split('\n');
 		const hostnameValues = outputArray.filter( line => line.includes('node_uname_info'));
 
 		const splitHost = hostnameValues[2].split(/,/);
@@ -750,8 +749,7 @@ export const getProxyStatus = async(existingMachines) => {
 					downtime    : parsedProxyData[masonId]?.downtime || 0,
 				};
 
-				console.log(`machine status for ${tick} is `);
-				console.log(machineStatus);
+				logger.info(`machine status for ${tick}`, { machineStatus });
 			}
 		}
 

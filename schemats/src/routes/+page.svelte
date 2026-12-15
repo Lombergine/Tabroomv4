@@ -1,26 +1,27 @@
 <script lang="ts">
 
 	// svelte
-	import Loading from '$lib/layouts/Loading.svelte';
+	import Loading from '#lib/layouts/Loading.svelte';
 
-	import SVGrid from '$lib/layouts/grid/SVGrid.svelte';
-	import type { SchematColumn } from '$lib/layouts/grid/svgrid.d.ts';
+	import SVGrid from '#lib/layouts/grid/SVGrid.svelte';
+	import type { SchematColumn } from '#lib/layouts/grid/svgrid.d.ts';
 
-	import TournLink from '$lib/invite/TournLink.svelte';
-	import Mode from '$lib/invite/Mode.svelte';
-	import DateRange from '$lib/invite/DateRange.svelte';
+	import TournLink from '#lib/invite/TournLink.svelte';
+	import Mode from '#lib/invite/Mode.svelte';
+	import DateRange from '#lib/invite/DateRange.svelte';
 
 	// not svelte
-	import { indexFetch } from '$lib/indexfetch';
-	import { showDateRange } from '$lib/helpers/dt';
-	import { shortZone } from '$lib/helpers/dt';
+	import { indexFetch } from '#lib/indexfetch.ts';
+	import type { NSDACategory, Upcoming } from '@tabroom/types';
+	import { showDateRange } from '#lib/helpers/dt.ts';
+	import { shortZone } from '#lib/helpers/dt.ts';
 
-	import type { GridOptions } from '$lib/layouts/grid/svgrid.js';
-    import Registration from '$lib/invite/Registration.svelte';
-	import Ads from '$lib/components/ads.svelte';
-    import type { IRow } from '@svar-ui/grid-store';
-	import { createRestAds } from '$indexcards';
-	import { handleOrval } from '$lib/helpers/query';
+	import type { GridOptions } from '#lib/layouts/grid/svgrid.js';
+    import Registration from '#lib/invite/Registration.svelte';
+	import Ads from '#lib/components/ads.svelte';
+    import type { IRow } from '@svar-ui/svelte-grid';
+	import { createRestAds } from '#indexcards';
+	import { handleOrval } from '#lib/helpers/query.ts';
 	import { WEB_URL } from '$app/env/public';
 
 	// fetch that data eventually we'll want the user to be able to change
@@ -28,17 +29,14 @@
 	// pre-emptively make it state
 	let limit = $state(512);
 
-	let tournData = $derived(indexFetch('/pages/invite/upcoming', { queries: {limit}}));
-
-	interface NSDACategory {
-		code: string,
-		name: string,
-	};
+	let tournData = $derived(indexFetch<Upcoming[]>('/pages/invite/upcoming', { queries: {limit}}));
 
 	let NSDACategories = $derived.by( () => {
-		const catData = indexFetch('/pages/invite/nsdaCategories', { refetchInterval: 2500000, staleTime: 150000000 });
+		const catData = indexFetch<NSDACategory[]>('/pages/invite/nsdaCategories', { refetchInterval: 2500000, staleTime: 150000000 });
 		if (catData.status === 'success') {
-			return catData.data.map((cat:NSDACategory) => cat.name);
+			return catData.data
+				.map((cat:NSDACategory) => cat.name)
+				.filter((name): name is string => !!name);
 		}
 	});
 
@@ -249,6 +247,7 @@
 	const adsQuery = createRestAds(() => ({
 		query: {
 			staleTime: 86400000, // 24 hours
+			meta: { persist: true },
 		},
 	}));
 	const ads = $derived(handleOrval(adsQuery) ?? []);
@@ -257,7 +256,7 @@
 
 	<!-- begin routes/page.svelte here -->
 	<Ads {ads}/>
-	<div class='px-3 overflow-x-scroll py-3 bg-back wg-full'>
+	<div class='px-3 overflow-x-scroll py-3 bg-surface wg-full'>
 		{#if tournData.status !== 'success'
 			|| tournData.isPending
 		}

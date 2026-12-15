@@ -2,7 +2,7 @@ import request from 'supertest';
 import server from '../../../../../app.js';
 import factories from '../../../../../tests/factories/index.js';
 import z from 'zod';
-import { UnlinkedStudentSearch } from '../../../openapi/schemas/index.js';
+import { UnlinkedStudentSearchSchema } from '@tabroom/types';
 
 describe('GET /rest/students/unlinked/search', () => {
 	let userkey: string;
@@ -10,13 +10,12 @@ describe('GET /rest/students/unlinked/search', () => {
 	let last: string;
 
 	beforeAll(async () => {
-		const { chapterId } = await factories.chapter.create();
-		const { getStudent } = await factories.student.create({ chapter: chapterId });
-		const student = await getStudent() as { first: string; last: string };
-		first = student.first;
-		last = student.last;
+		const Chapter = await factories.chapter.create();
+		const Student = await factories.student.create({ chapter: Chapter.id });
+		first = Student.first;
+		last = Student.last;
 
-		({ userkey } = await factories.session.createTestSession({
+		({ userkey } = await factories.session.create({
 			Person: {
 				first,
 				last,
@@ -39,14 +38,14 @@ describe('GET /rest/students/unlinked/search', () => {
       .get('/v1/rest/students/unlinked/search')
       .query({ first: first, last: last })
       .set('Accept', 'application/json')
-      .set('Authorization', `Bearer ${userkey}`)
+      .asPerson(userkey)
       .expect('Content-Type', /json/)
       .expect(200);
 
 		expect(res).not.toBeProblemResponse();
 		expect(Array.isArray(res.body)).toBe(true);
 		expect(res.body.length).toBeGreaterThanOrEqual(1);
-		expect(res.body).toMatchSchema(z.array(UnlinkedStudentSearch));
+		expect(res.body).toMatchSchema(z.array(UnlinkedStudentSearchSchema));
 	});
 
 	it('returns an empty list when no students match', async () => {
@@ -54,7 +53,7 @@ describe('GET /rest/students/unlinked/search', () => {
       .get('/v1/rest/students/unlinked/search')
       .query({ first: 'ZZZNoMatch', last: 'ZZZNoMatch' })
       .set('Accept', 'application/json')
-      .set('Authorization', `Bearer ${userkey}`)
+      .asPerson(userkey)
       .expect('Content-Type', /json/)
       .expect(200);
 
@@ -66,13 +65,13 @@ describe('GET /rest/students/unlinked/search', () => {
 		const res = await request(server)
       .get('/v1/rest/students/unlinked/search')
       .set('Accept', 'application/json')
-      .set('Authorization', `Bearer ${userkey}`)
+      .asPerson(userkey)
       .expect(200);
 
 		expect(res).not.toBeProblemResponse();
 		expect(Array.isArray(res.body)).toBe(true);
 		expect(res.body.length).toBeGreaterThanOrEqual(1);
-		expect(res.body).toMatchSchema(z.array(UnlinkedStudentSearch));
+		expect(res.body).toMatchSchema(z.array(UnlinkedStudentSearchSchema));
 
 	});
 });

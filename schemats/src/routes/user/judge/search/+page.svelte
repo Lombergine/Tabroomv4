@@ -3,19 +3,20 @@
 		createRestJudgesUnlinkedSearch,
 		createUserJudgesLinkRequests,
 		createUserJudgesClaim,
-	} from '$indexcards';
+	} from '#indexcards';
 	import type {
-		UnlinkedJudge,
+		UnlinkedJudgeSchema,
 		RestJudgesUnlinkedSearchParams,
-	} from '$indexcards/schemas';
-	import { Button } from 'flowbite-svelte';
+	} from '#indexcards/schemas';
+	import Button from '#lib/components/Button.svelte';
+	import { TextInput } from '#lib/components/forms/index.ts';
 	import { renderSnippet } from '@tanstack/svelte-table';
 
-	import QueryTable from '$lib/components/utils/QueryTable.svelte';
-	import { createAppColumnHelper } from '$lib/components/utils/table.hook';
-	import { getPerson } from '$lib/helpers/SessionContext.svelte';
-	import { handleOrval } from '$lib/helpers/query';
-	import { toast } from '$lib/helpers/toasts';
+	import QueryTable from '#lib/components/utils/QueryTable.svelte';
+	import { createAppColumnHelper } from '#lib/components/utils/table.hook.ts';
+	import { getPerson } from '#lib/helpers/SessionContext.svelte.ts';
+	import { handleOrval } from '#lib/helpers/query.ts';
+	import { toast } from '#lib/helpers/toasts.ts';
 
 	let firstInput = $state('');
 	let lastInput = $state('');
@@ -39,12 +40,12 @@
 
 	// determine if a given row has an active link request by checking if its id is in the lookup sets
 	const linkRequests = $derived(handleOrval(linkRequestsQuery) ?? []);
-	const isRequested = (row: UnlinkedJudge) => {
+	const isRequested = (row: UnlinkedJudgeSchema) => {
 		return linkRequests.some((request) => row.type === request.type && row.id === request.id);
 	};
 	//build the table
 	const rows = $derived(handleOrval(unlinkedSearchQuery) ?? []);
-	const columnHelper = createAppColumnHelper<UnlinkedJudge>();
+	const columnHelper = createAppColumnHelper<UnlinkedJudgeSchema>();
 	const columns = columnHelper.columns([
 		columnHelper.accessor((row) => `${row.first?.trim() ?? ''} ${row.last?.trim() ?? ''}`.trim(), {
 			id: 'name',
@@ -70,7 +71,7 @@
 		}),
 	]);
 
-	const requestLink = async (row: UnlinkedJudge) => {
+	const requestLink = async (row: UnlinkedJudgeSchema) => {
 		void row;
 		const res = await claimRequest.mutateAsync({ params: {
 			judgeId: row.type === 'judge' ? row.id : undefined,
@@ -113,18 +114,17 @@
 	);
 </script>
 
-{#snippet requestCell(row: UnlinkedJudge)}
+{#snippet requestCell(row: UnlinkedJudgeSchema)}
 	{#if isRequested(row)}
-		<span class="block text-center text-sm font-semibold text-red-700">
+		<span class="block text-center text-sm font-semibold text-danger">
 			Request made, awaiting coach/tournament approval.
 		</span>
 	{:else}
 		<div class="flex justify-center">
 			<Button
 				class="min-w-[10rem]"
-				color="light"
 				onclick={() => requestLink(row)}
-				type="button"
+				variant="outline"
 			>
 				Request Link
 			</Button>
@@ -132,16 +132,16 @@
 	{/if}
 {/snippet}
 
-<div class="flex flex-1 flex-col bg-slate-50 p-3 sm:p-4">
-	<section class="rounded-md border border-slate-200 bg-white px-4 py-4 shadow-sm">
-		<h2 class="text-xl font-semibold text-slate-900">Unlinked Judges named {searchName}</h2>
-		<p class="mt-2 text-sm text-slate-700">
+<div class="flex flex-1 flex-col bg-surface-alt p-3 sm:p-4">
+	<section class="rounded-md border border-border bg-surface px-4 py-4 shadow-sm">
+		<h2 class="text-xl font-semibold text-text">Unlinked Judges named {searchName}</h2>
+		<p class="mt-2 text-sm text-text">
 			Link a judge record to your account to be notified of pairings and ballot assignments, and to
 			access online ballots. The administrators of your team or school will need to approve claim
 			requests before you can access them.
 		</p>
 
-		<p class="mt-3 rounded-md border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800">
+		<p class="mt-3 rounded-md border border-danger bg-danger-soft px-4 py-3 text-sm text-text">
 			Do NOT link your account to your school's other judges. That can prevent them from
 			accessing online ballots, getting texts, or being contacted by tournaments. If you want
 			updates for one of your team's judges, sign up on the tournament's online updates page
@@ -149,36 +149,24 @@
 		</p>
 	</section>
 
-	<section class="mt-3 rounded-md border border-slate-200 bg-white px-4 py-4 shadow-sm">
-		<h3 class="text-base font-semibold text-slate-900">Name Search</h3>
-		<p class="mt-1 text-sm text-slate-700">
+	<section class="mt-3 rounded-md border border-border bg-surface px-4 py-4 shadow-sm">
+		<h3 class="text-base font-semibold text-text">Name Search</h3>
+		<p class="mt-1 text-sm text-text">
 			If your judge record name is spelled differently from your account profile, search alternate
 			spellings below.
 		</p>
 
-		<form class="mt-3 grid pb-3 gap-3 sm:grid-cols-[1fr_1fr_auto]" onsubmit={handleSearchSubmit}>
-			<input
-				name="first"
-				class="w-full rounded-md border border-slate-300 px-3 py-2 text-sm"
-				placeholder="First name"
-				type="text"
-				bind:value={firstInput}
-			/>
-			<input
-				name="last"
-				class="w-full rounded-md border border-slate-300 px-3 py-2 text-sm"
-				placeholder="Last name"
-				type="text"
-				bind:value={lastInput}
-			/>
-			<Button class="sm:self-end" color="primary" type="submit">
+		<form class="mt-3 grid items-end gap-3 pb-3 sm:grid-cols-[1fr_1fr_auto]" onsubmit={handleSearchSubmit}>
+			<TextInput name="first" autocomplete="off" label="First name" bind:value={firstInput} />
+			<TextInput name="last" autocomplete="off" label="Last name" bind:value={lastInput} />
+			<Button color="primary" type="submit">
 				{unlinkedSearchQuery.isFetching ? 'Searching...' : 'Search'}
 			</Button>
 		</form>
 
 		<QueryTable
 			{columns}
-			containerClass="bg-back w-full"
+			containerClass="bg-surface w-full"
 			data={rows}
 			emptyMessage={emptyResultsMessage}
 			query={unlinkedSearchQuery}

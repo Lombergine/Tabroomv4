@@ -1,13 +1,17 @@
 <script generics="TData extends import('@tanstack/svelte-table').RowData" lang="ts">
 /**
- * This should always remain JUST the table, any extra features like toolbars, query handling, etc
+ * This should always remain JUST the table (and its pager), any extra features like toolbars, query handling, etc
  * should be implemented in wrapper components (like QueryTable.svelte) that use this component under the hood.
 */
 	import {
 		FlexRender,
+		functionalUpdate,
+		type PaginationState,
+		type Updater,
 	} from '@tanstack/svelte-table';
 	import type { TableProps } from './table.types';
 	import { createAppTable } from './table.hook';
+	import TablePager from './TablePager.svelte';
 	import { Spinner } from 'flowbite-svelte';
 
 	let {
@@ -15,54 +19,133 @@
 		columns,
 		onRowClick,
 		getRowClassName,
+		getRowId,
+		enableSorting = true,
+		columnVisibility = $bindable({}),
+		columnFilters = $bindable([]),
+		pageSize,
+		pagination,
+		onPaginationChange,
+		rowCount,
+		pager = false,
+		isFetching = false,
 		enableColumnResizing = true,
 		columnResizeMode = 'onChange',
-		containerClass = 'bg-back w-full',
-		tableClass = 'w-full text-sm border-collapse border border-neutral-400 rounded',
-		headerClass = 'text-left px-4 py-1 text-[11px] font-semibold bg-secondary-100 border border-secondary-400',
-		cellClass = 'px-4 py-1 border border-back-300 text-[12px] leading-4',
-		footerClass = 'text-left px-4 py-1 text-[11px] bg-back-100 border border-neutral-300',
+		striped = true,
+		caption,
+		containerClass = 'bg-surface w-full',
+		tableClass = 'w-full text-sm border-collapse border border-border-strong rounded',
+		headerClass = 'text-left px-4 py-1 text-[11px] font-semibold bg-accent-soft border border-accent',
+		cellClass = 'px-4 py-1 border border-border text-[12px] leading-4',
+		footerClass = 'text-left px-4 py-1 text-[11px] bg-surface-alt border border-border',
 		emptyMessage = 'No data available',
+		above,
+		below,
 		...props
 	}: TableProps<TData> = $props();
 
+	// A table is controlled for its lifetime: with `pagination` the page owns the page state and
+	// the table reads it from the prop; otherwise TanStack keeps its own, seeded from pageSize
+	// svelte-ignore state_referenced_locally
+	const controlled = pagination !== undefined;
+
+	// The props own visibility and filters, so a page can set them and anything that
+	// changes them (a column menu, TableSearch) writes back to them
+	const state = {
+		get columnVisibility() {
+			return columnVisibility;
+		},
+		get columnFilters() {
+			return columnFilters;
+		},
+	};
+	if (controlled) {
+		Object.defineProperty(state, 'pagination', { enumerable: true, get: () => pagination });
+	}
+
 	// svelte-ignore state_referenced_locally
 	const table = createAppTable({
+		getRowId,
+		enableSorting,
 		enableColumnResizing,
 		columnResizeMode,
+		// Manual pagination treats the data as the current page: without a page size every row
+		// shows, and with `pagination` the page fetches each page itself
+		manualPagination: controlled || pageSize === undefined,
+		initialState: {
+			pagination: { pageIndex: 0, pageSize: pageSize ?? 10 },
+		},
+		get rowCount() {
+			return rowCount;
+		},
 		get data() {
 			return data ?? [];
 		},
-		columns,
+		get columns() {
+			return columns;
+		},
+		state,
+		onColumnVisibilityChange: (updater) => {
+			columnVisibility = functionalUpdate(updater, columnVisibility);
+		},
+		onColumnFiltersChange: (updater) => {
+			columnFilters = functionalUpdate(updater, columnFilters);
+		},
+		// Only a controlled table overrides TanStack's own pagination updater; an explicit undefined would disable it
+		...(controlled && {
+			onPaginationChange: (updater: Updater<PaginationState>) =>
+				onPaginationChange?.(functionalUpdate(updater, pagination as PaginationState)),
+		}),
 	});
 
-	// don't render footer is there are no footer rows
+	// Non-resizable columns are locked at their size; the rest share the remaining width.
+	// A 1% width resolves to max(1% of the table, min-width, min-content) in auto layout,
+	// so the column stays at its size and doesn't take a share of the extra space.
+	function isLockedWidth(column: { columnDef: { enableResizing?: boolean } }): boolean {
+		return column.columnDef.enableResizing === false;
+	}
+
+	// A shallow leaf column under grouped headers gets a chain of placeholders above its
+	// real header. The top placeholder spans the chain (rowSpan > 1) and stands in for the
+	// leaf header; the headers it covers report rowSpan 0 and aren't rendered.
+	function showsColumn(header: { isPlaceholder: boolean; rowSpan: number }): boolean {
+		return !header.isPlaceholder || header.rowSpan > 1;
+	}
+
+	// getFooterGroups() has a header for every column, so only render the
+	// footer when a column actually defines one
 	function hasDefinedFooters(t: typeof table): boolean {
-		t.getFooterGroups().forEach((fg) => {
-			if(fg.headers.length > 0) {
-				return true;
-			}
-		});
-		return false;
+		return t.getFooterGroups().some((fg) => fg.headers.some((h) => h.column.columnDef.footer));
 	}
 </script>
 
-<div class="tabroom-table {containerClass}">
+<div class={['tabroom-table', containerClass, striped && 'table-striped']}>
+	{@render above?.(table)}
 	<div class="table-scroll-region">
 		<table
 			style:table-layout="auto"
-			style:width={table.getTotalSize()}
 			class={tableClass}
 		>
+			{#if caption}
+				<caption class="sr-only">{caption}</caption>
+			{/if}
 			<thead>
 				{#each table.getHeaderGroups() as headerGroup (headerGroup.id)}
 					<tr>
 						{#each headerGroup.headers as header (header.id)}
+							{#if header.rowSpan > 0}
+							<!-- only leaf columns set widths; a group header's width comes from its leaves -->
+							{@const isLeaf = header.column.columns.length === 0}
+							{@const locked = isLeaf && isLockedWidth(header.column)}
 							<th
-								style:width={header.getSize()}px
+								style:width={!isLeaf ? undefined : locked ? '1%' : `${header.getSize()}px`}
+								style:min-width={locked ? `${header.getSize()}px` : undefined}
 								class={`${headerClass} table-header-cell`}
+								colspan={header.colSpan > 1 ? header.colSpan : undefined}
+								rowspan={header.rowSpan > 1 ? header.rowSpan : undefined}
+								scope={header.colSpan > 1 ? 'colgroup' : 'col'}
 							>
-								{#if !header.isPlaceholder}
+								{#if showsColumn(header)}
 									{#if header.column.getCanSort()}
 										<button
 											class="table-sort-button"
@@ -92,19 +175,20 @@
 											<FlexRender {header} />
 										</div>
 									{/if}
-								{/if}
-								{#if header.column.getCanResize()}
-									<button
-										class="table-column-resizer"
-										class:table-column-resizer-active={header.column.getIsResizing()}
-										aria-label="Resize column"
-										ondblclick={() => header.column.resetSize()}
-										onmousedown={header.getResizeHandler()}
-										ontouchstart={header.getResizeHandler()}
-										type="button"
-									></button>
+									{#if header.column.getCanResize()}
+										<button
+											class="table-column-resizer"
+											class:table-column-resizer-active={header.column.getIsResizing()}
+											aria-label="Resize column"
+											ondblclick={() => header.column.resetSize()}
+											onmousedown={header.getResizeHandler()}
+											ontouchstart={header.getResizeHandler()}
+											type="button"
+										></button>
+									{/if}
 								{/if}
 							</th>
+							{/if}
 						{/each}
 					</tr>
 				{/each}
@@ -112,13 +196,13 @@
 			<tbody>
 				{#if props.isLoading }
 				<tr>
-					<td class="table-empty-cell" colspan={columns.length}>
+					<td class="table-empty-cell" colspan={table.getVisibleLeafColumns().length}>
 						<Spinner />
 					</td>
 				</tr>
 				{:else if props.isError}
 				<tr>
-					<td class="table-empty-cell" colspan={columns.length}>
+					<td class="table-empty-cell" colspan={table.getVisibleLeafColumns().length}>
 
 						<div class="table-error-stack">
 							{#if props.problem}
@@ -131,24 +215,37 @@
 						</div>
 					</td>
 				</tr>
-				{:else if data && data.length > 0}
+				{:else if table.getRowModel().rows.length > 0}
 					{#each table.getRowModel().rows as row (row.id)}
-						<tr class={getRowClassName?.(row.original)} onclick={() => onRowClick?.(row.original)}>
-							{#each row.getAllCells() as cell (cell.id)}
-								<td
-									style:width={cell.column.getSize()}
-									class={cellClass}
-								>
-									<div class="table-cell-content">
-										<FlexRender {cell} />
-									</div>
-								</td>
+						<tr
+							class={[getRowClassName?.(row.original), onRowClick && 'table-row-clickable']}
+							onclick={onRowClick ? () => onRowClick(row.original) : undefined}
+						>
+							{#each row.getVisibleCells() as cell (cell.id)}
+								<!-- covered cells are merged into a spanning cell above or before them; rowspan="0" would span the whole tbody -->
+								{#if !cell.getIsCovered()}
+									{@const meta = cell.column.columnDef.meta}
+									<td
+										class={[cellClass, meta?.cellClass]}
+										colspan={cell.getColSpan() > 1 ? cell.getColSpan() : undefined}
+										rowspan={cell.getRowSpan() > 1 ? cell.getRowSpan() : undefined}
+										title={meta?.title}
+									>
+										{#if meta?.truncate === false}
+											<FlexRender {cell} />
+										{:else}
+											<div class={['table-cell-content', isLockedWidth(cell.column) && 'table-cell-content-locked']}>
+												<FlexRender {cell} />
+											</div>
+										{/if}
+									</td>
+								{/if}
 							{/each}
 						</tr>
 					{/each}
 				{:else}
 					<tr>
-						<td class="table-empty-cell" colspan={columns.length}>
+						<td class="table-empty-cell" colspan={table.getVisibleLeafColumns().length}>
 							{emptyMessage}
 						</td>
 					</tr>
@@ -159,10 +256,7 @@
 					{#each table.getFooterGroups() as footerGroup (footerGroup.id)}
 						<tr>
 							{#each footerGroup.headers as header (header.id)}
-								<th
-									style:width={header.getSize()}
-									class={footerClass}
-								>
+								<th class={footerClass} colspan={header.colSpan > 1 ? header.colSpan : undefined}>
 									{#if !header.isPlaceholder}
 										<div class="table-footer-content">
 											<FlexRender footer={header} />
@@ -176,6 +270,10 @@
 			{/if}
 		</table>
 	</div>
+	{@render below?.(table)}
+	{#if pager && (pagination !== undefined || pageSize !== undefined)}
+		<TablePager disabled={isFetching} {table} />
+	{/if}
 </div>
 
 <style>
@@ -192,12 +290,12 @@
 		box-sizing: border-box;
 	}
 
-	:global(.tabroom-table tbody tr:nth-of-type(2n)) {
-		background-color: var(--color-neutral-100);
+	:global(.tabroom-table.table-striped tbody tr:nth-of-type(2n)) {
+		background-color: var(--color-surface-alt);
 	}
 
-	:global(.tabroom-table tbody tr:hover) {
-		background-color: var(--color-back-100);
+	:global(.tabroom-table tbody tr.table-row-clickable:hover) {
+		background-color: var(--color-accent-soft);
 	}
 
 	:global(.tabroom-table .table-header-cell) {
@@ -224,7 +322,7 @@
 	:global(.tabroom-table .table-column-resizer:focus-visible),
 	:global(.tabroom-table .table-column-resizer-active) {
 		opacity: 1;
-		background-color: var(--color-secondary-400);
+		background-color: var(--color-accent);
 	}
 
 	:global(.tabroom-table .table-sort-button) {
@@ -249,6 +347,13 @@
 		text-overflow: ellipsis;
 		white-space: nowrap;
 		min-width: 0;
+	}
+
+	/* Unwrapped text sets a minimum width for its column, so a locked column's content
+	   is taken out of the column's sizing (width: 0) and clipped to it (min-width: 100%) */
+	:global(.tabroom-table .table-cell-content-locked) {
+		width: 0;
+		min-width: 100%;
 	}
 
 	:global(.tabroom-table .table-sort-chevrons) {
@@ -282,7 +387,7 @@
 		padding: 1.5rem 1rem;
 		text-align: center;
 		font-size: 0.875rem;
-		color: var(--color-neutral-600);
+		color: var(--color-muted);
 	}
 
 	:global(.tabroom-table .table-error-stack) {

@@ -28,15 +28,18 @@ export const variables = defineEnvVars({
 		schema: z.string().default('TabroomToken'),
 		description: 'The name of the authentication cookie. default: TabroomToken',
 	},
-	CSRF_COOKIE_NAME: {
-		public: true,
-		schema: z.string().default('CSRF_Token'),
-		description: 'The name of the CSRF cookie. default: CSRF_Token',
+	HIDE_DEV_PAGES: {
+		schema: z.stringbool().default(true),
+		description: 'Whether pages still in development return a 404. default: true',
 	},
-	CSRF_HEADER_NAME: {
+	SITE_ENV: {
+		schema: z.enum(['production', 'staging', 'dev']).default('dev'),
+		description: 'Deployment environment; staging paints the page background green. default: dev',
+	},
+	HOME_FEATURES: {
 		public: true,
-		schema: z.string().default('x-csrf-token'),
-		description: 'The name of the CSRF header. default: x-csrf-token',
+		schema: z.string().default(''),
+		description: 'Comma list of user home features still in development to show, or "all". Names in src/routes/user/home/features.ts. default: none',
 	},
 	// LOGGING
 	LOG_LEVEL: {
@@ -44,15 +47,15 @@ export const variables = defineEnvVars({
 		description: 'The log level for the application default:info',
 	},
 	LOGGING_PATH: {
-		schema: z.string().optional(),
-		description: 'The path for log files. If not set, logging to files is disabled. default: undefined',
+		schema: z.string().default('/log'),
+		description: 'The path for log files. Set it empty to disable logging to files. default: /log',
 	},
 	LOGGING_FILE_MAXSIZE: {
-		schema: z.string().optional().default('2097152').transform(Number),
-		description: 'The maximum size of log files in bytes. default: 2097152',
+		schema: z.string().optional().default('268435456').transform(Number),
+		description: 'The maximum size of log files in bytes. default: 268435456',
 	},
 	LOGGING_FILE_MAXFILES: {
-		schema: z.string().optional().default('5').transform(Number),
-		description: 'The maximum number of log files to keep. default: 5',
+		schema: z.string().optional().default('3').transform(Number),
+		description: 'The maximum number of log files to keep. default: 3',
 	},
 });

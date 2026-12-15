@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { getContext } from 'svelte';
-	import { paradigmMainText } from '$lib/content/paradigms';
+	import { paradigmMainText } from '#lib/content/paradigms.ts';
 	import ParadigmResultsList from './paradigmResultsList.svelte';
 	import type { ParadigmsSearchContext } from './searchContext';
 
@@ -24,6 +24,6 @@
 	</div>
 {:else }
 	<div class="mx-auto max-w-5xl px-1 sm:px-2">
-		<p>{@html paradigmMainText}</p>
+		{@html paradigmMainText}
 	</div>
 {/if}

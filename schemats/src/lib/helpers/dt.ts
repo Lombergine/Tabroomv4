@@ -2,7 +2,7 @@
 // makes me miss DateTime in Perl.
 import { DateTime, type DateTimeFormatOptions } from 'luxon';
 
-import type { DtProps, DtRangeProps, FormattedRanges } from '$lib/types/dt.ts';
+import type { DtProps, DtRangeProps, FormattedRanges } from '#lib/types/dt.ts';
 
 // For mode, 'time' is time only (9:00 AM to 2:30 PM)
 // 'date' is date only (Feb 1st-4th, Dec 31-Jan 2nd)
@@ -177,6 +177,16 @@ export const showDateTime =  (dateProps:DtProps) => {
 	return fullDate;
 };
 
+// How far a time is from now, in words ("in 12 minutes", "3 hours ago").
+// nowISO pins "now" for tests and stories
+export const showRelative = (dateProps:DtProps, nowISO?:string) => {
+
+	const dt = dateProps.dateTime || parseDateTime(dateProps);
+	if (!dt) return '';
+
+	return dt.toRelative(nowISO ? { base: DateTime.fromISO(nowISO) } : undefined) || '';
+};
+
 // Format a range of Dates and Times depending on the mode setting
 export const showDateRange = (rangeProps:DtRangeProps): FormattedRanges => {
 
@@ -254,34 +264,25 @@ export const showDateRange = (rangeProps:DtRangeProps): FormattedRanges => {
 			diffPoint = 'day';
 		}
 
-		if (diffPoint === 'month') {
+		if (diffPoint === 'month' || diffPoint === 'year') {
 
-			switch (rangeProps.format) {
-				case 'short':
-					dateOutput = ` ${ startDtProps.dateTime.toLocaleString({ month: 'numeric', day: 'numeric' }) }`;
-					dateOutput += ` - ${ endDtProps.dateTime.toLocaleString({ month: 'numeric', day: 'numeric' }) }`;
-					break;
+			const month = rangeProps.format === 'short' ? 'numeric'
+				: rangeProps.format === 'long' || rangeProps.format === 'full' ? 'long'
+				: 'short';
 
-				case 'long' :
-					dateOutput = ` ${ startDtProps.dateTime.toLocaleString({ month: 'long' , day: 'numeric' }) }`;
-					dateOutput += ` - ${ endDtProps.dateTime.toLocaleString({ month: 'long'  , day: 'numeric' }) }`;
-					break;
+			// Outside the short format a range within one year ends with that year, and a
+			// range across years gives each date its own
+			const eachYear = diffPoint === 'year' && rangeProps.format !== 'short';
+			const date = (dt: DateTime) => dt.toLocaleString({ month, day: 'numeric', ...(eachYear ? { year: 'numeric' } : {}) });
 
-				case 'full' :
-					dateOutput = ` ${ startDtProps.dateTime.toLocaleString({ month: 'long' , day: 'numeric' }) }`;
-					dateOutput += ` - ${ endDtProps.dateTime.toLocaleString({ month: 'long'  , day: 'numeric' }) }`;
-					dateOutput += ` (
-						${endDtProps.dateTime.toLocaleString({ weekday: 'short' })} — ${startDtProps.dateTime.toLocaleString({ weekday: 'short' })}
-					)`;
-					break;
+			dateOutput = ` ${date(startDtProps.dateTime)} - ${date(endDtProps.dateTime)}`;
 
-				default:
-					dateOutput = ` ${ startDtProps.dateTime.toLocaleString({ month: 'short' , day: 'numeric' }) }`;
-					dateOutput += ` - ${ endDtProps.dateTime.toLocaleString({ month: 'short'  , day: 'numeric' }) }`;
+			if (rangeProps.format !== 'short' && !eachYear) {
+				dateOutput += `, ${startDtProps.dateTime.toLocaleString({ year : 'numeric' })}`;
 			}
 
-			if (rangeProps.format !== 'short') {
-				dateOutput += `, ${startDtProps.dateTime.toLocaleString({ year : 'numeric' })}`;
+			if (rangeProps.format === 'full') {
+				dateOutput += ` (${startDtProps.dateTime.toLocaleString({ weekday: 'short' })} — ${endDtProps.dateTime.toLocaleString({ weekday: 'short' })})`;
 			}
 
 		} else if (diffPoint === 'day') {

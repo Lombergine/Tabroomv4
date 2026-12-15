@@ -1,8 +1,14 @@
 {
+	"logging": {
+		"level": "error"
+	},
 	"db": {
-		"host": "localhost",
+		"host": "mariadb",
 		"port": 3306,
-		"user": "root",
+		"user": "tabroom",
 		"pass": "tabroom"
+	},
+	"features": {
+		"HIDE_DEV_ENDPOINTS": false
 	}
 }

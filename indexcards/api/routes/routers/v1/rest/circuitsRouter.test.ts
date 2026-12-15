@@ -1,13 +1,13 @@
 import request from 'supertest';
 import server from '../../../../../app.js';
 import factories from '../../../../../tests/factories/index.js';
-import { activeCircuitsResponse, restCircuit } from '../../../openapi/schemas/index.js';
+import { ActiveCircuitsResponseSchema, RestCircuitSchema } from '@tabroom/types';
 
 describe('GET /rest/circuits/active', () => {
 	it('Returns active circuits for the current school year', async () => {
-		const { circuitId } = await factories.circuit.createTestCircuit();
-		await factories.tourn.createTestTourn({ circuit: circuitId, start: new Date() });
-		await factories.tourn.createTestTourn({ circuit: circuitId, start: new Date() });
+		const Circuit = await factories.circuit.create();
+		await factories.tourn.create({ circuit: Circuit.id, start: new Date() });
+		await factories.tourn.create({ circuit: Circuit.id, start: new Date() });
 		const res = await request(server)
             .get(`/v1/rest/circuits/active`)
             .set('Accept', 'application/json')
@@ -15,20 +15,20 @@ describe('GET /rest/circuits/active', () => {
             .expect(200);
 
 		const body = res.body;
-		expect(body).toMatchSchema(activeCircuitsResponse);
+		expect(body).toMatchSchema(ActiveCircuitsResponseSchema);
 	});
 });
 describe('GET /rest/circuits/:circuitId', () => {
 	it('Returns a specific circuit by ID', async () => {
-		const { circuitId } = await factories.circuit.createTestCircuit();
+		const Circuit = await factories.circuit.create();
 		const res = await request(server)
-            .get(`/v1/rest/circuits/${circuitId}`)
+            .get(`/v1/rest/circuits/${Circuit.id}`)
             .set('Accept', 'application/json')
             .expect('Content-Type', /json/)
             .expect(200);
 
 		const body = res.body;
-		expect(body).toMatchSchema(restCircuit);
+		expect(body).toMatchSchema(RestCircuitSchema);
 	});
 });
 

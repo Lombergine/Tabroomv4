@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { Carousel } from 'flowbite-svelte';
-	import type { HomepageAd } from '$indexcards/schemas';
+	import type { HomepageAd } from '#indexcards/schemas';
 	import type { HTMLImgAttributes } from 'svelte/elements';
 	import { fly } from 'svelte/transition';
 
@@ -24,7 +24,7 @@
 
 {#if carouselImages.length > 0}
 	<Carousel
-		class      = 'w-full max-h-24 border-b-2 border-b-neutral-300 rounded-t-sm rounded-b-none'
+		class      = 'w-full max-h-24 border-b-2 border-b-border rounded-t-sm rounded-b-none'
 		aria-label = 'Tabroom.com is Sponsored By'
 		classes    = {{ slide: activeAd?.url ? 'cursor-pointer' : '' }}
 		duration   = {6000}
